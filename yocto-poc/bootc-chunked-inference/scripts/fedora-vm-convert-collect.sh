@@ -104,6 +104,7 @@ sudo podman run --rm --privileged --pid=host --network=host \
   --disable-selinux
 
 # Repair the deployment-local mount points required by the Yocto initramfs.
+sudo mount -o remount,rw "$output_dir/mnt"
 deploy_root="$output_dir/mnt/ostree/deploy/default/deploy"
 test -d "$deploy_root"
 shopt -s nullglob
