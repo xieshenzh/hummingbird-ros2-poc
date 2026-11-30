@@ -100,7 +100,8 @@ sudo podman run --rm --privileged --pid=host --network=host \
   -v /dev:/dev -v "$output_dir/mnt":/target \
   -e PATH=/usr/local/bin/skopeo-dir:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
   "$image_ref" bootc install to-filesystem /target \
-  --target-imgref "$image_ref" --disable-selinux
+  --target-transport containers-storage --target-imgref "$image_ref" \
+  --disable-selinux
 
 # Repair the deployment-local mount points required by the Yocto initramfs.
 deploy_root="$output_dir/mnt/ostree/deploy/default/deploy"
