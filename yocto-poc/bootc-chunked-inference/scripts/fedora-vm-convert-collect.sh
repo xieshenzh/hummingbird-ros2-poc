@@ -119,12 +119,17 @@ sudo test -d "${deployments[0]}/sysroot"
 
 printf '%s\n' anomalynet-v3 > "$output_dir/release"
 printf '%s\n' "$image_ref" > "$output_dir/source-image"
-sync
-(cd "$output_dir" && sha256sum disk.img > disk.img.sha256)
-qemu-img info "$output_dir/disk.img" > "$output_dir/disk.img.qemu-info"
 boot_dir=$(sudo find "$output_dir/mnt/boot/ostree" -mindepth 1 -maxdepth 1 -type d -print -quit)
 test -n "$boot_dir"
 sudo cp "$boot_dir"/vmlinuz-* "$output_dir/boot-assets/vmlinuz"
 sudo cp "$boot_dir"/initramfs-* "$output_dir/boot-assets/initramfs.img"
 (cd "$output_dir/boot-assets" && sha256sum vmlinuz initramfs.img > SHA256SUMS)
 printf 'conversion=passed\nrelease=anomalynet-v3\n' > "$output_dir/CONVERSION-METADATA"
+
+# Hash only after releasing the loop device: ext4 journal/metadata updates can
+# be committed during unmount even after an explicit sync while mounted.
+cleanup_loop
+trap - EXIT
+sync
+(cd "$output_dir" && sha256sum disk.img > disk.img.sha256)
+qemu-img info "$output_dir/disk.img" > "$output_dir/disk.img.qemu-info"
