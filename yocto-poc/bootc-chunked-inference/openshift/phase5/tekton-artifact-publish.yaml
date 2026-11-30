@@ -18,7 +18,7 @@ spec:
   taskSpec:
     steps:
       - name: publish
-        image: image-registry.openshift-image-registry.svc:5000/xieshen-anomalynet-rebuild/yocto-bootc-builder@sha256:b30bd4df07e03aa4fa783bf04a742425a19adaf312ef18ba9096ef126156dfac
+        image: image-registry.openshift-image-registry.svc:5000/xieshen-anomalynet-rebuild/yocto-bootc-builder@sha256:f9e82d26aee5b293dd0ad4aa12229e4d2e1790d952f517dc79db2c0b8955724e
         script: |
           #!/usr/bin/env bash
           set -euo pipefail
