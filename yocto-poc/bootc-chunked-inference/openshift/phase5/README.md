@@ -20,11 +20,10 @@ those fixes belong in the tracked layer and KAS files.
 ## Current boundary
 
 The Phase 4 artifact is an OCI layout, not a KubeVirt disk image. It cannot be
-placed directly in `containerDisk`. Before applying `edge-device-vm.yaml`, the
-approved hybrid OCI artifact must be installed into a raw or qcow2 disk and
-imported into a CDI PVC named `phase4-bootc-disk-anomalynet-v3` (or the VM
-manifest must be changed to the actual PVC). This conversion is a separate
- image-preparation step; it is not a Tekton promotion task.
+placed directly in `containerDisk`. The active EC2 validation path installs
+that OCI layout directly inside a temporary Fedora installer guest. The
+installer writes a disposable QEMU edge-device disk; that disk is test
+infrastructure, not a promoted CI artifact.
 
 The first direct Tekton conversion attempt is recorded in
 `tekton-direct-image-builder.yaml`. The OCI publication step succeeded, but
@@ -34,38 +33,31 @@ service account is not allowed to use a privileged SCC (and its requested
 boundary. The checked-in conversion contract therefore requires either an
 approved, dedicated privileged worker or an external installer VM.
 
-Tekton can orchestrate an installer VM by invoking a pre-provisioned VM over a
-controlled worker/SSH or an approved cloud API. It cannot provide that VM by
-itself. This cluster currently has no usable KubeVirt/CDI API for creating the
-VM or importing its disk, so the next safe path is a dedicated Fedora/bootc
-installer VM with the validated OCI artifact and a separate output transfer.
+Tekton invokes the pre-provisioned Fedora host over SSH. The host launches one
+QEMU process with two virtual disks, boots Fedora Cloud as the installer, runs
+`bootc install to-filesystem` against the second disk, and then boots the same
+QEMU target using the installed kernel/initramfs. The implementation is
+`scripts/fedora-direct-qemu-install-verify.sh`.
 
 ## External-VM Tekton orchestration
 
-`tekton-external-vm-pipelines.yaml` defines the two-job handoff without using
-KubeVirt:
+`tekton-external-vm-pipelines.yaml` defines the direct-install handoff without
+using KubeVirt:
 
-1. `anomalynet-v3-convert-collect-vm` transfers the validated OCI layout to a
-   dedicated Fedora conversion VM over SSH, runs
-   `scripts/fedora-vm-convert-collect.sh`, and copies the generated
-   `disk.img`, kernel, initramfs, checksums, and metadata back into the
-   `output/tekton-artifacts-32830c0/` directory of the owned Phase 4
-   workspace PVC.
-2. `anomalynet-v3-deploy-qemu-vm` transfers that
-   `output/tekton-artifacts-32830c0/` content to the separate
-   deployment VM, runs `scripts/fedora-qemu-deploy-verify.sh`, and performs
-   the guarded target-disk write plus QEMU/serial validation there.
+1. `anomalynet-v3-direct-install-qemu-vm` transfers only the OCI layout to the
+   Fedora host and runs the direct-install helper.
+2. The helper creates sparse disposable QEMU disks, performs installation in
+   the Fedora guest, and boots the installed disk as the edge guest.
 
-The deployment VM is the Fedora host that launches the QEMU guest; Tekton does
-not SSH into the guest before it boots. The VM must provide the tested
-`serial-console-exec` driver, QEMU, and the host disk utilities. Both jobs use
-the namespace-local `anomalynet-vm-ssh` Secret with `privateKey` and
-`knownHosts`; no credential is checked into the repository. Replace the two
-example hostnames in the PipelineRuns before creating them.
+The deployment VM is the Fedora host that launches QEMU. It must provide
+QEMU, `qemu-img`, `cloud-localds`, and SSH utilities; it does not need the
+project-specific `serial-console-exec` driver or access to `/dev/kvm`. The
+PipelineRun uses the namespace-local `anomalynet-vm-ssh` Secret with
+`privateKey` and `knownHosts`; no credential is checked into the repository.
+Replace the example hostname before creating the PipelineRun.
 
-After a host-side raw conversion, run the checked-in deployment repair and
-validation helper while the root partition is mounted, before exporting boot
-assets or starting QEMU:
+The old raw-conversion repair procedure below is retained as historical
+documentation only; it is not used by the direct-install PipelineRun.
 
 ```bash
 sudo yocto-poc/bootc-chunked-inference/scripts/repair-ostree-deployments.sh \
@@ -104,12 +96,15 @@ OS image.
 
 1. Install the OpenShift Virtualization operator and apply
    `hyperconverged.yaml`; verify KubeVirt/CDI are available.
-2. Convert the approved architecture-matched hybrid OCI artifact into a bootable disk and
-   import it as `phase4-bootc-disk-anomalynet-v3`.
-3. Apply `edge-device-vm.yaml`.
-4. Verify the VM reaches `Running`, then verify bootc status and the two guest
+2. Submit `anomalynet-v3-direct-install-qemu-32830c0` with the Fedora host
+   hostname. It consumes the original OCI layout and does not create `disk.img`.
+3. Verify the installer reports `direct_install=passed` and the edge log
+   reports both guest services started.
+4. For a runtime upgrade, boot the installed edge disk and run `bootc switch`
+   inside that guest against a registry reachable through QEMU networking.
+5. Verify the VM reaches `Running`, then verify bootc status and the two guest
    services through the VM network.
-5. Record the booted release, device identity, temperature, and inference
+6. Record the booted release, device identity, temperature, and inference
    result before attempting a staged `bootc switch` plus explicit VM reboot.
 
 Do not create a fleet until this single-device boot, health, identity, and

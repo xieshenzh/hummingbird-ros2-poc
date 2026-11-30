@@ -16,4 +16,4 @@ do_install() {
 
 FILES:${PN} = "/init.d/*"
 
-RDEPENDS:${PN} = "initramfs-framework-base ostree"
+RDEPENDS:${PN} = "initramfs-framework-base ostree e2fsprogs"

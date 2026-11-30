@@ -23,6 +23,26 @@ ostree_run() {
 	# the initramfs for the mount target to resolve
 	mkdir -p /sysroot
 
+	# bootc 1.1.x may create a fresh deployment without the deployment-local
+	# sysroot entry (or with an absolute /sysroot symlink).  That is fatal for
+	# ostree-prepare-root after bootc switch: the new deployment is staged but
+	# cannot become the root filesystem.  Repair every deployment at boot time,
+	# including deployments created after the original installation.  The
+	# host-side conversion repair remains useful for preflight validation, but
+	# it cannot repair future switch deployments.
+	for deployment in "$ROOTFS_DIR"/ostree/deploy/default/deploy/*.0; do
+		[ -d "$deployment" ] || continue
+		if command -v chattr >/dev/null 2>&1; then
+			chattr -i "$deployment" 2>/dev/null || true
+		fi
+		if [ -L "$deployment/sysroot" ] || [ ! -d "$deployment/sysroot" ]; then
+			rm -f "$deployment/sysroot"
+			mkdir -p "$deployment/sysroot"
+		fi
+		mkdir -p "$deployment/dev" "$deployment/proc" \
+			"$deployment/sys" "$deployment/boot"
+	done
+
 	msg "ostree: preparing root at $ROOTFS_DIR"
 	# v2026.6 renamed the binary; accept both
 	PR=/usr/lib/ostree/ostree-prepare-root
