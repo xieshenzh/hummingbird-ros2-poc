@@ -43,6 +43,25 @@ ostree_run() {
 			"$deployment/sys" "$deployment/boot"
 	done
 
+	# A switched deployment can refer to boot.1 in its kernel arguments while
+	# this Yocto layout still exposes the boot tree as boot.0.1 (and boot.0).
+	# Keep both boot slots resolvable so ostree-prepare-root can follow the
+	# deployment symlink selected by bootc.
+	boot_tree=
+	for candidate in "$ROOTFS_DIR"/ostree/boot.*; do
+		[ -d "$candidate" ] || continue
+		[ -L "$candidate" ] && continue
+		boot_tree=$(basename "$candidate")
+		break
+	done
+	if [ -n "$boot_tree" ]; then
+		for boot_slot in boot.0 boot.1; do
+			if [ ! -e "$ROOTFS_DIR/ostree/$boot_slot" ]; then
+				ln -s "$boot_tree" "$ROOTFS_DIR/ostree/$boot_slot"
+			fi
+		done
+	fi
+
 	msg "ostree: preparing root at $ROOTFS_DIR"
 	# v2026.6 renamed the binary; accept both
 	PR=/usr/lib/ostree/ostree-prepare-root

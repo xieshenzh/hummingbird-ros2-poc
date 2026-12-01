@@ -115,7 +115,11 @@ gscp direct@127.0.0.1:/var/tmp/direct-assets/vmlinuz "$work/vmlinuz"
 gscp direct@127.0.0.1:/var/tmp/direct-assets/initramfs.img "$work/initramfs.img"
 gscp direct@127.0.0.1:/var/tmp/direct-assets/kargs "$work/kargs"
 gssh 'sudo poweroff' || true
-sleep 8; kill "$(cat "$work/qemu.pid")" 2>/dev/null || true; rm -f "$work/qemu.pid"
+sleep 8
+if [[ -f "$work/qemu.pid" ]]; then
+  kill "$(cat "$work/qemu.pid")" 2>/dev/null || true
+  rm -f "$work/qemu.pid"
+fi
 
 qemu-system-x86_64 -name anomalynet-edge-direct -cpu max -M q35 -m 2048 -smp 2 \
   -kernel "$work/vmlinuz" -initrd "$work/initramfs.img" -append "$(cat "$work/kargs") console=ttyS0,115200n8" \
