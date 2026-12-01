@@ -88,3 +88,49 @@ helper, and validated the resulting real `sysroot` directory. With QEMU
 and reached the serial `qemux86-64 login:` prompt. The original raw file was
 not modified by this test; the remaining firmware-mode bootloader limitation
 and the physical-disk write gate are unchanged.
+
+## 2026-12-01 direct-install and switch findings
+
+The direct OCI-to-QEMU workflow was validated on the replacement Fedora EC2
+host (`ec2-3-148-196-156.us-east-2.compute.amazonaws.com`) without touching
+either EC2 NVMe device. The validated image digests observed on the host were:
+
+```text
+original validated image: sha256:ca97fb734b...
+earlier rebuilt image:    sha256:c27ae624...
+r7 rebuilt image:         sha256:672bb47a...
+```
+
+The original and rebuilt images both passed direct installation, edge boot,
+health/version checks, and normal/anomaly inference. A real two-image switch
+from `c27ae624` to `672bb47a` successfully pulled and staged a different
+deployment, but reboot still failed in `ostree-prepare-root` because the
+embedded initramfs did not contain the new boot-slot alias repair. The r7 OCI
+index checksum was:
+
+```text
+c79e70a68531ad6d78dbf5bb9d18ca0a20ecd154e34c7856edc4bcdca51728d1
+```
+
+The r8 rebuild explicitly forced `initramfs-generic-bootc`, but its OCI index
+was unchanged, showing that the main image rootfs still reused the prior
+initramfs payload. A subsequent r9 TaskRun was prepared with an explicit
+forced `generic-inference-bootc-image -c rootfs -f`, then stopped before the
+cluster shutdown. No r9 artifact should be treated as available.
+
+### Next session: model upgrade test
+
+Do not use a same-content retag as the upgrade test. Fine-tune or promote a
+new AnomalyNet model, record its new model SHA/version, build that model into
+a fresh bootc OCI image, and use the original validated image (or the last
+known-good image) as the baseline. Then:
+
+1. Install the baseline OCI image into a fresh disposable QEMU edge disk.
+2. Publish the new model image under a distinct temporary registry tag.
+3. Run `bootc switch` inside the baseline guest.
+4. Reboot and verify the booted image digest, model version/SHA, health, and
+   both normal/anomaly inference results.
+
+The active rebuild and helper pods created for this work were stopped or
+removed before pausing. The EC2 host and its disposable QEMU resources remain
+outside the repository and must be cleaned up or recreated when work resumes.
