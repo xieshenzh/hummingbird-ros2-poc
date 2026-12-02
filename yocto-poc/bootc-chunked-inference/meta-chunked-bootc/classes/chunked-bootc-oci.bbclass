@@ -20,6 +20,10 @@ IMAGE_CMD:oci = "chunked_bootc_oci_build"
 do_image_oci[network] = "1"
 
 CHUNKED_BOOTC_BUILDAH ?= "buildah"
+# Some OpenShift worker kernels disable unprivileged user namespaces.  Keep
+# rootless as the default for ordinary build hosts, but allow the image build
+# to select Buildah's chroot isolation in restricted build pods.
+CHUNKED_BOOTC_BUILDAH_ISOLATION ?= "rootless"
 CHUNKED_BOOTC_OCI_ARCH ?= "${@{'x86_64': 'amd64', 'aarch64': 'arm64'}.get(d.getVar('TARGET_ARCH'), 'amd64')}"
 CHUNKED_BOOTC_OCI_LABELS ?= "ostree.bootable=1 containers.bootc=1"
 # "oci" = OCI layout directory, "oci-archive" = single-file archive
@@ -47,7 +51,7 @@ chunked_bootc_oci_build() {
     # `buildah add <dir>` copies the directory's CONTENTS into / (docker
     # COPY semantics).
     local img="chunked-bootc-oci-${IMAGE_BASENAME}"
-    local run="env -u LD_PRELOAD PATH=/usr/bin:/bin PSEUDO_DISABLED=1"
+    local run="env -u LD_PRELOAD HOME=/tmp BUILDAH_ISOLATION=${CHUNKED_BOOTC_BUILDAH_ISOLATION} BUILDAH_STORAGE_DRIVER=vfs PATH=/usr/bin:/bin PSEUDO_DISABLED=1"
     local ctr="$($run ${CHUNKED_BOOTC_BUILDAH} from --arch ${CHUNKED_BOOTC_OCI_ARCH} scratch)"
     $run ${CHUNKED_BOOTC_BUILDAH} add "$ctr" "${IMAGE_ROOTFS}"
 
