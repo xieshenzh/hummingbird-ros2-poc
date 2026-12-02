@@ -1,9 +1,9 @@
 apiVersion: tekton.dev/v1
 kind: Pipeline
 metadata:
-  name: anomalynet-v3-yocto-bootc-promotion
+  name: anomalynet-yocto-bootc-promotion
   labels:
-    app.kubernetes.io/name: anomalynet-v3-yocto-bootc-promotion
+    app.kubernetes.io/name: anomalynet-yocto-bootc-promotion
     app.kubernetes.io/part-of: anomalynet-promotion
 spec:
   description: >-
@@ -18,16 +18,21 @@ spec:
       default: add-ros2-base-images
     - name: model-release
       type: string
-      default: anomalynet-v3
+      description: Release directory and manifest version to package.
     - name: model-sha256
       type: string
-      default: 4451989831e5551be121a687cfdb6baafc5b456703c47d64eac74b4ed7554edb
+      description: SHA-256 of the approved model.json for model-release.
+    - name: kas-config
+      type: string
+      description: Repository-relative KAS configuration selected for this run.
+    - name: machine
+      type: string
+      description: Yocto machine produced by kas-config.
     - name: yocto-builder-image
       type: string
       description: >-
         Pinned image containing kas/BitBake and the host tools required by the
         repository classes: buildah, chunkah, ostree, ostree-encap and skopeo.
-      default: image-registry.openshift-image-registry.svc:5000/xieshen-anomalynet-rebuild/yocto-bootc-builder@sha256:f9e82d26aee5b293dd0ad4aa12229e4d2e1790d952f517dc79db2c0b8955724e
     - name: publish-image
       type: string
       description: Optional docker:// destination; empty means build-only.
@@ -140,6 +145,10 @@ spec:
             type: string
           - name: release
             type: string
+          - name: kas-config
+            type: string
+          - name: machine
+            type: string
         workspaces:
           - name: source
         steps:
@@ -156,7 +165,6 @@ spec:
                 for tool in kas buildah chunkah ostree ostree-encap skopeo; do
                  command -v "$tool" >/dev/null || { echo "missing build tool: $tool" >&2; exit 20; }
                 done
-                test "$(params.release)" = anomalynet-v3
                 # The builder image is created and digest-pinned before this
                 # PipelineRun. Its final stage contains the static helper;
                 # compilation is deliberately excluded from the promotion run.
@@ -173,19 +181,17 @@ spec:
                 export KAS_WORK_DIR="$cache_root/kas-work"
                 # Older revisions of this branch placed local_conf_header under
                 # repos. Normalize that layout before KAS validates the manifest.
-                kas_file="$repo_dir/kas/bootc-chunked-inference-qemux86-64-anomalynet-v3.yaml"
-                if ! test -f "$kas_file"; then
-                  cp "$repo_dir/kas/bootc-chunked-inference-qemuarm64-anomalynet-v3.yaml" "$kas_file"
-                  sed -i 's/^machine: qemuarm64$/machine: qemux86-64/' "$kas_file"
-                 fi
-                 sed -i "s#/workspace/cache#$cache_root#g" "$kas_file"
+                kas_file="$repo_dir/kas/$(params.kas-config)"
+                test -f "$kas_file"
+                export BOOTC_MODEL_RELEASE="$(params.release)"
+                sed -i "s#/workspace/cache#$cache_root#g" "$kas_file"
                  kas checkout "$kas_file"
                  rm -rf "$KAS_WORK_DIR/meta-chunked-bootc"
                  cp -a "$repo_dir/meta-chunked-bootc" "$KAS_WORK_DIR/meta-chunked-bootc"
                  bitbake_bin="$(find "$KAS_WORK_DIR" -path '*/bitbake/bin/bitbake' -type f -print -quit)"
                 test -n "$bitbake_bin"
                 "$bitbake_bin" --version
-                deploy="$KAS_WORK_DIR/build/tmp/deploy/images/qemux86-64"
+                deploy="$KAS_WORK_DIR/build/tmp/deploy/images/$(params.machine)"
                 # Always rerun the image assembly when the builder image changes.
                 # The deploy tree can contain an OCI assembled with an older
                 # architecture-specific helper (for example, an ARM64 skopeo
@@ -203,6 +209,9 @@ spec:
                  "$bitbake_bin" generic-inference-bootc-image -c chunked_bootc_hybrid -f
                  "$bitbake_bin" generic-inference-bootc-image -c image -f
                  test -d "$deploy/generic-inference-bootc-image-hybrid.oci"
+                 python3 "$repo_dir/scripts/validate-oci-model.py" \
+                   "$deploy/generic-inference-bootc-image-hybrid.oci" \
+                   "$(params.release)" "$(params.model-sha256)"
                 mkdir -p "$(workspaces.source.path)/output"
                 cp -a "$deploy/generic-inference-bootc-image"*.oci "$(workspaces.source.path)/output/"
                 sha256sum "$repo_dir/models/$(params.release)/model.json" > "$(workspaces.source.path)/output/model.sha256"
@@ -212,6 +221,10 @@ spec:
           value: $(params.yocto-builder-image)
         - name: release
           value: $(params.model-release)
+        - name: kas-config
+          value: $(params.kas-config)
+        - name: machine
+          value: $(params.machine)
       workspaces:
         - name: source
           workspace: source
