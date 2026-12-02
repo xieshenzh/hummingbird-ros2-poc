@@ -134,3 +134,27 @@ known-good image) as the baseline. Then:
 The active rebuild and helper pods created for this work were stopped or
 removed before pausing. The EC2 host and its disposable QEMU resources remain
 outside the repository and must be cleaned up or recreated when work resumes.
+
+## 2026-12-02 v4 switch postmortem
+
+The clean-room v4 PipelineRun completed successfully in namespace
+`xieshen-anomalynet-v4-repro`, but the direct switch test showed that the
+assembled image still contained the v3 model. The v4 OSTree deployment booted
+and retained v3 as rollback, while the guest `/version`, embedded model
+manifest, model SHA, and inference outputs remained v3. The switch therefore
+passed as an OS transaction but failed as a model upgrade.
+
+The cause was an incomplete parameterization of the build flow. The
+PipelineRun supplied `anomalynet-v4` and the v4 SHA, but the build task still
+selected `bootc-chunked-inference-qemux86-64-anomalynet-v3.yaml`; that KAS file
+hard-codes `BOOTC_MODEL_RELEASE = "anomalynet-v3"`. The sidecar
+`model-release` and `model.sha256` checks validated the staged input rather
+than the model embedded in the OCI image.
+
+Future runs must derive every release-varying setting from one validated
+parameter, including the KAS file, `BOOTC_MODEL_RELEASE`, recipe input path,
+image version, and model manifest. No downstream KAS file, recipe, task, or
+filename may silently hard-code a release that is expected to vary between
+runs. Validation must extract or inspect the assembled image's embedded
+manifest and model SHA, then compare those values with `/version` and both
+inference paths after boot. A passing sidecar metadata check is insufficient.

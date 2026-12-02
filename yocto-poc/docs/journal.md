@@ -838,6 +838,60 @@ than a Kubernetes Deployment or a fleet. The checked-in contract is
 - the manifest has not been applied because the connected cluster does not
   currently expose OpenShift Virtualization/KubeVirt resources.
 
+## 2026-12-02 — AnomalyNet v4 clean-room build and switch postmortem
+
+The fine-tuned model was built in a fresh namespace and PVC after the earlier
+reuse attempt encountered workspace and execution-environment problems:
+
+- namespace: `xieshen-anomalynet-v4-repro`;
+- workspace: fresh 120 GiB PVC `anomalynet-v4-tekton-workspace`;
+- PipelineRun: `anomalynet-v4-yocto-bootc-repro-01`;
+- model SHA: `72976726b9205f66f0e2c006b71c8b8312907faeda1962d714b0d7c02a0c2fbb`;
+- replacement builder digest:
+  `sha256:a221bffc94a1c0e29da74eeb9a81408426e4f248d1cac30845a9f6ad1f93610d`.
+
+The PipelineRun completed all four executable tasks successfully and reported
+`Phase 4 artifact validation: PASS`. The OCI index checksum was
+`d961eeffec565d2a9b3a49e81b448c9c2f9bbf2e4f2047cf443291bd32021ab0`.
+
+The subsequent direct `bootc switch` on the disposable EC2/QEMU guest exposed
+a packaging defect. The v4 OSTree deployment staged and booted, with the v3
+deployment retained as rollback, but the running service still reported
+`anomalynet-v3` and model SHA
+`4451989831e5551be121a687cfdb6baafc5b456703c47d64eac74b4ed7554edb`. Normal
+and anomaly inference responses were byte-for-byte equivalent to the v3
+baseline. Inspection of the booted deployment confirmed that its embedded
+`model-manifest.json`, `model.json`, and `/etc/chunked-bootc-version` were all
+v3. Therefore the switch test passed at the OS deployment level but failed as
+a fine-tuned model upgrade.
+
+### Postmortem findings and corrective rules
+
+1. **Do not reuse stateful workspaces after an environment-level failure.**
+   The earlier workspace mixed prior source, generated output, ownership, and
+   cache state. A new namespace and empty PVC removed that ambiguity and made
+   the v4 build reproducible.
+2. **Do not fix only the PipelineRun boundary.** The v4 run changed the
+   release assertion and parameters, but the build task still selected the
+   v3 KAS file. That KAS file hard-coded
+   `BOOTC_MODEL_RELEASE = "anomalynet-v3"`, so BitBake correctly packaged v3.
+3. **Important run-varying settings must not be hard-coded.** Model release,
+   KAS configuration, machine/architecture, image version, and model source
+   must be derived from one validated parameter or generated configuration.
+   A release parameter is not genuinely variable if a downstream KAS file,
+   recipe, task, or filename silently pins a different release.
+4. **Validate the payload inside the OCI image, not only sidecar metadata.**
+   Artifact validation must inspect the embedded model manifest and model SHA
+   from the assembled image before any deployment or switch test is started.
+   The v4 run's sidecar checks passed while the image still contained v3.
+5. **Use an end-to-end identity check before claiming an upgrade.** After
+   boot, `bootc status`, `/version`, the embedded manifest, and both inference
+   paths must agree on the target release and SHA.
+
+The periodic status automation was deleted after the PipelineRun completed.
+The EC2 test used only the disposable QEMU disk; the host root disk and
+`/dev/nvme1n1` remained untouched.
+
 The first acceptance gate is VM boot, bootc status, inference health, device
 identity, and sensor state. Fleet waves and rollback orchestration follow only
 after that single-device gate passes.
