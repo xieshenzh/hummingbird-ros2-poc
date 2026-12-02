@@ -935,3 +935,82 @@ Both normal and anomaly classifications remained correct; the normal score
 changed slightly as expected from the fine-tuned payload, while the anomaly
 score remained saturated at `1.0`. This completes the real v3 → v4 bootc
 switch acceptance test.
+
+## 2026-12-02 — AnomalyNet promotion hardening (local work; execution incomplete)
+
+The existing combined-image workflow is the baseline; no runtime/weights split
+was started. The local final-artifact gate and pipeline definition were
+improved, but no new Tekton PipelineRun or guest deployment was launched.
+
+### Implemented locally
+
+- Replaced the OCI payload validator with a final-layout validator that checks
+  OCI descriptor digests and sizes, selects the requested platform, applies
+  layer whiteouts when resolving the effective filesystem, and independently
+  verifies model and model-manifest file hashes, release, and format. Its JSON
+  result records the OCI manifest digest and index checksum.
+- Added six local regression tests, including the original false-pass scenario
+  (v4 approved inputs paired with v3 OCI contents), corrupt blob rejection,
+  wrong-platform rejection, manifest-file hash rejection, and whiteout
+  handling.
+- Updated the Tekton promotion definition to require a full source commit SHA,
+  digest-pinned builder, model and manifest hashes, platform, and format. It
+  uses a unique per-PipelineRun checkout/build/output directory, revalidates
+  the copied OCI layout in the final validation task, exposes the validated
+  artifact identity as a Tekton result, and removes username/password
+  parameters and TLS-verification bypass from optional publication.
+- Updated the README to distinguish this local hardening from the remaining
+  end-to-end work and to warn against submitting the legacy PipelineRun.
+
+### Local test evidence
+
+- `python3 -m unittest discover -s yocto-poc/bootc-chunked-inference/tests -p
+  'test_*.py' -v` — 6 tests passed.
+- `ruby` YAML parse plus parameter/workspace-reference check — passed; five
+  tasks parsed.
+- Extracted Tekton scripts passed `bash -n`; Python files passed compilation.
+- Existing v3 layout `artifacts/anomalynet-v3-repro-03/...-hybrid.oci` passed
+  with expected model and manifest hashes sourced independently from the
+  checked-in v3 release.
+- Existing v4 layout `artifacts/anomalynet-v4-repro-02/...-hybrid.oci` passed
+  for release `anomalynet-v4`, model SHA
+  `72976726b9205f66f0e2c006b71c8b8312907faeda1962d714b0d7c02a0c2fbb`, and
+  platform `linux/amd64`. The measured manifest file SHA was
+  `f5deb804a85f3a11eeb43cbb7b95ecdffbb44263ea837815cb04c0073826e7cb`, but it
+  was extracted from that same OCI artifact because the independent approved
+  v4 manifest input is not present locally; it is a validator smoke test, not
+  independent release approval. The archived index SHA remains
+  `d4b5b2b9ae9a626cdadf5c4e312e7f68bb483be1ef6dfacd630c4d2855617a94` and the
+  image manifest digest is
+  `sha256:50b54c877c94bd791f05836600f159c0da77b63b6589d2dd8407ffa428e5a6c4`.
+
+### Remaining blockers / not signed off
+
+- KAS still tracks the mutable `scarthgap` branch and the build task still
+  edits a private KAS copy to materialize release settings. The updated build
+  path has not been exercised in a fresh PipelineRun, including the later
+  Buildah change.
+- A server-side dry-run of the updated Tekton Pipeline succeeded in the
+  connected cluster (`anomalynet-tekton-schema-check-20261202b`); no cluster
+  object was persisted. The current project remains shared `default`. The
+  legacy PipelineRun lacks the now-required inputs, so a fresh dedicated
+  namespace/PVC is required before running it. The existing
+  `xieshen-anomalynet-v4-repro` namespace and its PVCs are prior-run resources
+  and were not reused.
+- The supplied SSH access reached the Fedora 44 x86_64 EC2 host. Read-only
+  preflight confirmed QEMU, qemu-img, cloud-localds, loop/mount tools, and
+  74 GiB free on the root filesystem. An unmounted 80 GiB NVMe device was
+  visible, but its ownership/use was not established and it was not touched;
+  `/dev/nvme1n1` remains explicitly untouched.
+  The host lacks Python `pexpect`. AWS STS identity validation still fails, but
+  SSH access works. The EC2/QEMU v3 → v4 → v3 guest test was not run because
+  the checked-in harness and Tekton deployment task are not ready, and the
+  independent v4 manifest SHA is unavailable.
+- The updated source is only in the local worktree. The pipeline clones remote
+  Git, so a reviewed commit must be pushed manually by the user before a real
+  PipelineRun can consume these changes. The Tekton fine-tuning entry point
+  also remains unimplemented.
+- R1–R5 remain pending in the execution/sign-off checklist. Local unit tests
+  and archived-artifact smoke checks are not a substitute for the missing
+  pinned PipelineRun, negative pipeline run, deployment/rollback run, and
+  training handoff.

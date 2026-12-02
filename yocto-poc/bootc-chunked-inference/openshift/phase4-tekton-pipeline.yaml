@@ -8,20 +8,30 @@ metadata:
 spec:
   description: >-
     Promote the approved OpenShift AI AnomalyNet release into a Yocto/bootc
-    image. Training is deliberately not performed by this pipeline.
+    image. Training can be performed by an upstream pipeline and is deliberately
+    kept outside BitBake.
   params:
     - name: git-url
       type: string
       default: https://github.com/xieshenzh/hummingbird-ros2-poc.git
     - name: git-revision
       type: string
-      default: add-ros2-base-images
+      description: Exact 40-character commit SHA to build from.
     - name: model-release
       type: string
       description: Release directory and manifest version to package.
     - name: model-sha256
       type: string
       description: SHA-256 of the approved model.json for model-release.
+    - name: model-manifest-sha256
+      type: string
+      description: SHA-256 of the approved model-manifest.json file bytes.
+    - name: expected-platform
+      type: string
+      default: linux/amd64
+    - name: model-format
+      type: string
+      default: json-anomalynet
     - name: kas-config
       type: string
       description: Repository-relative KAS configuration selected for this run.
@@ -37,17 +47,13 @@ spec:
       type: string
       description: Optional docker:// destination; empty means build-only.
       default: ""
-    - name: publish-username
-      type: string
-      default: ""
-    - name: publish-password
-      type: string
-      default: ""
   workspaces:
     - name: source
     - name: model
     - name: output
     - name: cache
+    - name: registry-auth
+      optional: true
   tasks:
     - name: clone-source
       taskSpec:
@@ -56,26 +62,44 @@ spec:
             type: string
           - name: revision
             type: string
+          - name: builder-image
+            type: string
         workspaces:
           - name: source
         steps:
           - name: clone
-            image: alpine/git:2.45.2
+            image: $(params.builder-image)
             script: |
-              #!/bin/sh
-              set -eu
-               # All workspaces share one PVC on the isolated build cluster.
-               # The workspace root therefore also contains cache/ and
-               # output/; never clean the workspace root itself.
-               repo="$(workspaces.source.path)/repo"
-               rm -rf "$repo"
-               mkdir -p "$(workspaces.source.path)"
-               git clone --depth 1 --branch "$(params.revision)" "$(params.url)" "$repo"
+              #!/usr/bin/env bash
+              set -euo pipefail
+              [[ "$(params.builder-image)" =~ @sha256:[0-9a-f]{64}$ ]] || {
+                echo "yocto-builder-image must be pinned by sha256 digest" >&2
+                exit 1
+              }
+              command -v git >/dev/null
+              revision="$(params.revision)"
+              [[ "$revision" =~ ^[0-9a-f]{40}$ ]] || {
+                echo "git-revision must be a full 40-character commit SHA" >&2
+                exit 2
+              }
+              run_dir="$(workspaces.source.path)/runs/$(context.pipelineRun.name)"
+              repo="$run_dir/repo"
+              mkdir -p "$run_dir"
+              test ! -e "$repo" || { echo "run checkout already exists: $repo" >&2; exit 3; }
+              git init "$repo"
+              git -C "$repo" remote add origin "$(params.url)"
+              git -C "$repo" fetch --depth=1 origin "$revision"
+              git -C "$repo" checkout --detach FETCH_HEAD
+              actual="$(git -C "$repo" rev-parse HEAD)"
+              test "$actual" = "$revision"
+              printf '%s\n' "$actual" > "$run_dir/source-commit"
       params:
         - name: url
           value: $(params.git-url)
         - name: revision
           value: $(params.git-revision)
+        - name: builder-image
+          value: $(params.yocto-builder-image)
       workspaces:
         - name: source
           workspace: source
@@ -88,27 +112,43 @@ spec:
             type: string
           - name: expected-sha256
             type: string
+          - name: expected-manifest-sha256
+            type: string
+          - name: expected-format
+            type: string
+          - name: builder-image
+            type: string
         workspaces:
           - name: source
         steps:
           - name: copy-and-verify
-            image: registry.access.redhat.com/ubi9:9.5
+            image: $(params.builder-image)
             script: |
               #!/usr/bin/bash
               set -euo pipefail
-              root="$(workspaces.source.path)/repo/yocto-poc/bootc-chunked-inference"
-              # The cluster uses Tekton coschedule=workspaces. A TaskRun may
-              # mount only one PVC-backed workspace in that mode. The model
-              # input is therefore the model/ subdirectory of the shared
-              # source workspace.
-              # The model workspace previously mounted the same PVC at its
-              # root. Preserve that layout through the single source mount.
+              run_dir="$(workspaces.source.path)/runs/$(context.pipelineRun.name)"
+              root="$run_dir/repo/yocto-poc/bootc-chunked-inference"
+              # This isolated cluster uses coschedule=workspaces and binds
+              # workspace names to one dedicated PVC. Keep the task on its
+              # single source mount; approved inputs are staged at the PVC
+              # root, with the checked-in release as a fallback.
               input="$(workspaces.source.path)"
               release="$(params.release)"
               expected="$(params.expected-sha256)"
-              # The isolated build cluster uses one PVC for all pipeline
-              # workspaces. If the model workspace is empty, use the approved
-              # copy already present in the checked-out source tree.
+              expected_manifest="$(params.expected-manifest-sha256)"
+              model_format="$(params.expected-format)"
+              [[ "$release" =~ ^anomalynet-[A-Za-z0-9._-]+$ ]] || {
+                echo "invalid model release identifier" >&2
+                exit 4
+              }
+              [[ "$expected" =~ ^[0-9a-f]{64}$ && "$expected_manifest" =~ ^[0-9a-f]{64}$ ]] || {
+                echo "approved model and manifest hashes must be 64 lowercase hex characters" >&2
+                exit 5
+              }
+              [[ "$model_format" =~ ^[A-Za-z0-9._-]+$ ]] || {
+                echo "invalid model format identifier" >&2
+                exit 6
+              }
               if ! test -f "$input/model.json"; then
                 input="$root/models/$release"
               fi
@@ -116,8 +156,16 @@ spec:
               test -f "$input/model-manifest.json"
               actual="$(sha256sum "$input/model.json" | awk '{print $1}')"
               test "$actual" = "$expected"
-              manifest_sha="$(grep -o '"sha256"[[:space:]]*:[[:space:]]*"[^"]*"' "$input/model-manifest.json" | head -1 | sed 's/.*"sha256"[[:space:]]*:[[:space:]]*"\([^"]*\)"/\1/')"
-              test "$manifest_sha" = "$expected"
+              manifest_sha="$(sha256sum "$input/model-manifest.json" | awk '{print $1}')"
+              test "$manifest_sha" = "$expected_manifest"
+              python3 - "$input/model-manifest.json" "$release" "$expected" "$(params.expected-format)" <<'PY'
+              import json, pathlib, sys
+              path, release, model_sha, model_format = sys.argv[1:]
+              data = json.loads(pathlib.Path(path).read_text())
+              assert data.get("version") == release, "manifest release mismatch"
+              assert data.get("format") == model_format, "manifest format mismatch"
+              assert data.get("sha256") == model_sha, "manifest declared model SHA mismatch"
+              PY
               mkdir -p "$root/models/$release" \
                 "$root/meta-chunked-bootc/recipes-inference/edge-inference-model/files/$release"
               if test "$input" != "$root/models/$release"; then
@@ -127,12 +175,19 @@ spec:
               fi
               printf '%s  %s\n' "$actual" model.json > "$root/models/$release/checksums.txt"
               printf '%s  %s\n' "$actual" model.json > "$root/meta-chunked-bootc/recipes-inference/edge-inference-model/files/$release/checksums.txt"
-              echo "approved model $release verified: $actual"
+              printf '%s  %s\n' "$manifest_sha" model-manifest.json > "$run_dir/approved-manifest.sha256"
+              echo "approved model $release verified: model=$actual manifest=$manifest_sha"
       params:
         - name: release
           value: $(params.model-release)
         - name: expected-sha256
           value: $(params.model-sha256)
+        - name: expected-manifest-sha256
+          value: $(params.model-manifest-sha256)
+        - name: expected-format
+          value: $(params.model-format)
+        - name: builder-image
+          value: $(params.yocto-builder-image)
       workspaces:
         - name: source
           workspace: source
@@ -145,6 +200,14 @@ spec:
             type: string
           - name: release
             type: string
+          - name: model-sha256
+            type: string
+          - name: model-manifest-sha256
+            type: string
+          - name: expected-platform
+            type: string
+          - name: model-format
+            type: string
           - name: kas-config
             type: string
           - name: machine
@@ -154,31 +217,35 @@ spec:
         steps:
           - name: build
             image: $(params.builder-image)
-            workingDir: $(workspaces.source.path)/repo/yocto-poc/bootc-chunked-inference
             script: |
                 #!/usr/bin/env bash
                 set -euo pipefail
-                repo_dir="$(find "$(workspaces.source.path)" -type d \
-                 -path '*/yocto-poc/bootc-chunked-inference' -print -quit)"
-                test -n "$repo_dir"
+                run_dir="$(workspaces.source.path)/runs/$(context.pipelineRun.name)"
+                repo_dir="$run_dir/repo/yocto-poc/bootc-chunked-inference"
+                test -d "$repo_dir"
                 cd "$repo_dir"
-                for tool in kas buildah chunkah ostree ostree-encap skopeo; do
+                for tool in git python3 kas buildah chunkah ostree ostree-encap skopeo; do
                  command -v "$tool" >/dev/null || { echo "missing build tool: $tool" >&2; exit 20; }
                 done
+                [[ "$(params.builder-image)" =~ @sha256:[0-9a-f]{64}$ ]] || {
+                  echo "yocto-builder-image must be pinned by sha256 digest" >&2
+                  exit 21
+                }
                 # The builder image is created and digest-pinned before this
                 # PipelineRun. Its final stage contains the static helper;
                 # compilation is deliberately excluded from the promotion run.
                 test -x /usr/local/libexec/chunked-bootc-skopeo-static
-                cache_root="$(workspaces.source.path)"
-                # The isolated cluster's PVC already contains cache/, which
-                # is the layout used by the completed build-3 run. Tekton
-                # mounts the same PVC at each workspace root, so normalize to
-                # that existing subdirectory instead of creating a new cache.
-                if test -d "$cache_root/cache"; then
-                  cache_root="$cache_root/cache"
-                fi
-                mkdir -p "$cache_root/downloads" "$cache_root/sstate-cache" "$cache_root/kas-work"
-                export KAS_WORK_DIR="$cache_root/kas-work"
+                [[ "$(params.kas-config)" =~ ^[A-Za-z0-9._-]+\.yaml$ ]] || {
+                  echo "kas-config must be a KAS yaml basename" >&2
+                  exit 22
+                }
+                [[ "$(params.machine)" =~ ^[A-Za-z0-9_-]+$ ]] || {
+                  echo "invalid Yocto machine identifier" >&2
+                  exit 23
+                }
+                cache_root="$(workspaces.source.path)/cache"
+                mkdir -p "$cache_root/downloads" "$cache_root/sstate-cache" "$run_dir/kas-work"
+                export KAS_WORK_DIR="$run_dir/kas-work"
                 # Older revisions of this branch placed local_conf_header under
                 # repos. Normalize that layout before KAS validates the manifest.
                 kas_file="$repo_dir/kas/$(params.kas-config)"
@@ -193,9 +260,9 @@ spec:
                   "s/^[[:space:]]*BOOTC_MODEL_RELEASE[[:space:]]+\?=[[:space:]]+\"[^\"]*\"/    BOOTC_MODEL_RELEASE = \"$(params.release)\"/" \
                   "$kas_file"
                 kas checkout "$kas_file"
-                 rm -rf "$KAS_WORK_DIR/meta-chunked-bootc"
-                 cp -a "$repo_dir/meta-chunked-bootc" "$KAS_WORK_DIR/meta-chunked-bootc"
-                 bitbake_bin="$(find "$KAS_WORK_DIR" -path '*/bitbake/bin/bitbake' -type f -print -quit)"
+                rm -rf "$KAS_WORK_DIR/meta-chunked-bootc"
+                cp -a "$repo_dir/meta-chunked-bootc" "$KAS_WORK_DIR/meta-chunked-bootc"
+                bitbake_bin="$(find "$KAS_WORK_DIR" -path '*/bitbake/bin/bitbake' -type f -print -quit)"
                 test -n "$bitbake_bin"
                 "$bitbake_bin" --version
                 deploy="$KAS_WORK_DIR/build/tmp/deploy/images/$(params.machine)"
@@ -206,28 +273,42 @@ spec:
                 # downloads and sstate cache, so this does not require a cold
                 # Yocto build while ensuring the current helper is embedded.
                  rm -rf "$deploy"/generic-inference-bootc-image*.oci
-                 kas build "$kas_file"
+                kas build "$kas_file"
                  # The chunked OCI tasks are image-side assembly tasks and may
                  # remain valid in BitBake sstate when only their helper script
                  # changes.  Force both assembly stages after the cached build
                  # so the deploy output always reflects the checked-out source.
                  cd "$KAS_WORK_DIR/build"
-                 "$bitbake_bin" generic-inference-bootc-image -c chunked_bootc_chunk -f
-                 "$bitbake_bin" generic-inference-bootc-image -c chunked_bootc_hybrid -f
-                 "$bitbake_bin" generic-inference-bootc-image -c image -f
-                 test -d "$deploy/generic-inference-bootc-image-hybrid.oci"
-                 python3 "$repo_dir/scripts/validate-oci-model.py" \
-                   "$deploy/generic-inference-bootc-image-hybrid.oci" \
-                   "$(params.release)" "$(params.model-sha256)"
-                mkdir -p "$(workspaces.source.path)/output"
-                cp -a "$deploy/generic-inference-bootc-image"*.oci "$(workspaces.source.path)/output/"
-                sha256sum "$repo_dir/models/$(params.release)/model.json" > "$(workspaces.source.path)/output/model.sha256"
-                printf '%s\n' "$(params.release)" > "$(workspaces.source.path)/output/model-release"
+                "$bitbake_bin" generic-inference-bootc-image -c chunked_bootc_chunk -f
+                "$bitbake_bin" generic-inference-bootc-image -c chunked_bootc_hybrid -f
+                "$bitbake_bin" generic-inference-bootc-image -c image -f
+                test -d "$deploy/generic-inference-bootc-image-hybrid.oci"
+                python3 "$repo_dir/scripts/validate-oci-model.py" \
+                  "$deploy/generic-inference-bootc-image-hybrid.oci" \
+                  "$(params.release)" "$(params.model-sha256)" \
+                  "$(params.model-manifest-sha256)" \
+                  --platform "$(params.expected-platform)" --format "$(params.model-format)" \
+                  > "$run_dir/build-validation.json"
+                mkdir -p "$run_dir/output"
+                cp -a "$deploy/generic-inference-bootc-image"*.oci "$run_dir/output/"
+                cp "$run_dir/build-validation.json" "$run_dir/output/"
+                sha256sum "$repo_dir/models/$(params.release)/model.json" > "$run_dir/output/model.sha256"
+                sha256sum "$repo_dir/models/$(params.release)/model-manifest.json" > "$run_dir/output/model-manifest.sha256"
+                printf '%s\n' "$(params.release)" > "$run_dir/output/model-release"
+                cp "$run_dir/source-commit" "$run_dir/output/source-commit"
       params:
         - name: builder-image
           value: $(params.yocto-builder-image)
         - name: release
           value: $(params.model-release)
+        - name: model-sha256
+          value: $(params.model-sha256)
+        - name: model-manifest-sha256
+          value: $(params.model-manifest-sha256)
+        - name: expected-platform
+          value: $(params.expected-platform)
+        - name: model-format
+          value: $(params.model-format)
         - name: kas-config
           value: $(params.kas-config)
         - name: machine
@@ -239,30 +320,61 @@ spec:
     - name: validate-artifact
       runAfter: [yocto-build]
       taskSpec:
+        results:
+          - name: artifact-identity
+            description: JSON identity and independently validated hashes for the exported OCI artifact.
         params:
           - name: release
             type: string
           - name: expected-sha256
             type: string
+          - name: expected-manifest-sha256
+            type: string
+          - name: expected-platform
+            type: string
+          - name: model-format
+            type: string
+          - name: builder-image
+            type: string
         workspaces:
           - name: source
         steps:
           - name: validate
-            image: registry.access.redhat.com/ubi9:9.5
+            image: $(params.builder-image)
             script: |
               #!/usr/bin/bash
               set -euo pipefail
-              output="$(workspaces.source.path)/output"
+              run_dir="$(workspaces.source.path)/runs/$(context.pipelineRun.name)"
+              output="$run_dir/output"
+              repo_dir="$run_dir/repo/yocto-poc/bootc-chunked-inference"
+              python3 -m unittest discover -s "$repo_dir/tests" \
+                -p 'test_validate_oci_model.py' -v
               test "$(cat "$output/model-release")" = "$(params.release)"
               test "$(awk '{print $1}' "$output/model.sha256")" = "$(params.expected-sha256)"
+              test "$(awk '{print $1}' "$output/model-manifest.sha256")" = "$(params.expected-manifest-sha256)"
               test -d "$output/generic-inference-bootc-image-hybrid.oci"
-              grep -R -q "$(params.release)" "$(workspaces.source.path)/repo/yocto-poc/bootc-chunked-inference/models/$(params.release)/model-manifest.json"
-              echo "Phase 4 artifact validation: PASS"
+              python3 "$repo_dir/scripts/validate-oci-model.py" \
+                "$output/generic-inference-bootc-image-hybrid.oci" \
+                "$(params.release)" "$(params.expected-sha256)" \
+                "$(params.expected-manifest-sha256)" \
+                --platform "$(params.expected-platform)" --format "$(params.model-format)" \
+                > "$output/artifact-validation.json"
+              cat "$output/artifact-validation.json"
+              cat "$output/artifact-validation.json" > "$(results.artifact-identity.path)"
+              echo "Final exported OCI artifact validation: PASS"
       params:
         - name: release
           value: $(params.model-release)
         - name: expected-sha256
           value: $(params.model-sha256)
+        - name: expected-manifest-sha256
+          value: $(params.model-manifest-sha256)
+        - name: expected-platform
+          value: $(params.expected-platform)
+        - name: model-format
+          value: $(params.model-format)
+        - name: builder-image
+          value: $(params.yocto-builder-image)
       workspaces:
         - name: source
           workspace: source
@@ -277,31 +389,39 @@ spec:
         params:
           - name: destination
             type: string
-          - name: username
-            type: string
-          - name: password
+          - name: builder-image
             type: string
         workspaces:
           - name: source
+          - name: registry-auth
         steps:
           - name: copy
-            image: quay.io/skopeo/stable:v1.15
+            image: $(params.builder-image)
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
-              test -n "$(params.username)" && test -n "$(params.password)"
-              skopeo copy --dest-tls-verify=false \
-                --dest-creds "$(params.username):$(params.password)" \
-                "oci:$(workspaces.source.path)/output/generic-inference-bootc-image-hybrid.oci" \
+              run_dir="$(workspaces.source.path)/runs/$(context.pipelineRun.name)"
+              authfile="$(workspaces.registry-auth.path)/auth.json"
+              test -s "$authfile"
+              [[ "$(params.destination)" == *@sha256:* ]] && {
+                echo "destination must be a mutable tag for publication; artifact is recorded by digest" >&2
+                exit 6
+              }
+              skopeo copy --authfile "$authfile" \
+                --digestfile "$run_dir/output/published-manifest.digest" \
+                "oci:$run_dir/output/generic-inference-bootc-image-hybrid.oci" \
                 "docker://$(params.destination)"
-              echo "published $(params.destination)"
+              echo "published $(params.destination) by digest $(cat "$run_dir/output/published-manifest.digest")"
       params:
         - name: destination
           value: $(params.publish-image)
-        - name: username
-          value: $(params.publish-username)
-        - name: password
-          value: $(params.publish-password)
+        - name: builder-image
+          value: $(params.yocto-builder-image)
       workspaces:
         - name: source
           workspace: source
+        - name: registry-auth
+          workspace: registry-auth
+  results:
+    - name: artifact-identity
+      value: $(tasks.validate-artifact.results.artifact-identity)

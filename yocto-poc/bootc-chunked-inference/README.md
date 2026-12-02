@@ -272,39 +272,40 @@ environment or a prepared KAS container.
 
 ### OpenShift AI / OpenShift Pipelines execution
 
-The Phase 4 build is intended to run in OpenShift, not on the developer
-workstation. OpenShift AI owns the approved release PVC and Tekton/OpenShift
-Pipelines executes the promotion. The pipeline copies the release from
-`anomalynet-v3-release`, verifies the model and manifest SHA-256, overlays it
-onto the checked-out source, runs KAS/BitBake, validates the generated
-`generic-inference-bootc-image-hybrid.oci`, and optionally publishes it.
+The current pipeline definition is being hardened for an approved-release
+promotion. It now requires an exact 40-character source commit, a digest-pinned
+builder image, model and manifest file hashes, platform, format, KAS config,
+and machine. Each PipelineRun gets a separate checkout/build/output directory;
+download and sstate caches remain reusable. The final Tekton gate revalidates
+the copied hybrid OCI layout itself and emits its index checksum, OCI manifest
+digest, platform, release, and both embedded file hashes. The optional registry
+copy reads a mounted `auth.json` and leaves TLS verification enabled.
 
-The manifests are intentionally opt-in because publication credentials must
-never be committed:
+The exact artifact validator is
+`scripts/validate-oci-model.py`; its local tests include the original false-pass
+case (approved v4 inputs paired with a v3 OCI payload), corrupt blobs, platform
+selection, and OCI whiteouts. The helper checks descriptor digests/sizes and
+effective model files after layer application. Do not treat the v4 manifest
+file hash derived from the archived v4 image as an independent approval value;
+that value must be supplied from the approved release input before a release
+PipelineRun.
 
-```bash
-oc apply -f openshift/phase4-build-pvc.yaml -n my-first-model
-oc apply -f openshift/phase4-tekton-pipeline.yaml -n my-first-model
-# Review the builder image and destination, then submit the run:
-oc apply -f openshift/phase4-tekton-pipelinerun.yaml -n my-first-model
-oc -n my-first-model get pipelinerun anomalynet-v3-yocto-bootc-promotion
-oc -n my-first-model logs -f pipelinerun/anomalynet-v3-yocto-bootc-promotion
-```
+**This pipeline is not yet ready for an end-to-end release run.** Its KAS
+manifest still tracks the moving `scarthgap` branch and the build task still
+materializes release settings by editing its private KAS copy. The sample
+PipelineRun is legacy and does not supply the new required parameters. The
+deployment/rollback and fine-tuning stages are not yet wired into Tekton. Do
+not apply the legacy PipelineRun. Before applying any updated resources, use a
+dedicated owned namespace/PVC and verify ownership; do not use a shared
+`default` project or existing shared resources. A deployment task also needs a
+dedicated disposable EC2/QEMU runner and its explicit credentials.
 
-The `yocto-builder-image` parameter is a contract, not a claim that the
-generic KAS image contains every host tool. Build and smoke-test the
-cluster-approved builder image **before** creating the promotion PipelineRun,
-then pin the resulting image by digest. It must contain `kas`, BitBake,
-`buildah`, `chunkah`, `ostree`, `ostree-encap`, `skopeo`, and the static
-`linux/arm64` Skopeo helper at
-`/usr/local/libexec/chunked-bootc-skopeo-static`; the pipeline fails closed if
-any tool is absent. The promotion run does not install packages, download
-toolchains, or compile builder tools. Set
-`publish-image`, `publish-username`, and `publish-password` only at runtime
-(prefer a Secret-backed Tekton parameter or an internal registry service
-account); no OpenShift token or registry password belongs in Git.
-The Git revision used by the run must also contain the Phase 4 KAS file and
-pipeline changes; push the reviewed commit before launching the run.
+The `yocto-builder-image` parameter must be a tested digest-pinned image with
+`git`, `python3`, `kas`/BitBake, `buildah`, `chunkah`, `ostree`, `ostree-encap`,
+and `skopeo`, plus the host tools required by the image assembly classes. The
+pipeline does not install packages or compile builder tools. Publication
+credentials are provided only as a Secret-backed workspace; they are not
+Pipeline parameters and must not be committed.
 
 ### Building the builder image in OpenShift
 
