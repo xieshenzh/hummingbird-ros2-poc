@@ -895,3 +895,43 @@ The EC2 test used only the disposable QEMU disk; the host root disk and
 The first acceptance gate is VM boot, bootc status, inference health, device
 identity, and sensor state. Fleet waves and rollback orchestration follow only
 after that single-device gate passes.
+
+### Corrected v4 acceptance result (PipelineRun `-02`)
+
+The corrected clean-room run used PipelineRun
+`anomalynet-v4-yocto-bootc-repro-02` and fresh workspace PVC
+`anomalynet-v4-tekton-workspace-02`. Yocto, OCI assembly, and embedded payload
+validation all passed. The hybrid OCI layout was independently revalidated
+locally before deployment:
+
+- release: `anomalynet-v4`;
+- embedded model SHA:
+  `72976726b9205f66f0e2c006b71c8b8312907faeda1962d714b0d7c02a0c2fbb`;
+- local OCI `index.json` SHA-256:
+  `d4b5b2b9ae9a626cdadf5c4e312e7f68bb483be1ef6dfacd630c4d2855617a94`.
+
+On the disposable x86_64 EC2/QEMU guest, the known-good v3 image was booted
+first and measured before the switch. `bootc switch` then staged v4 from the
+guest-reachable disposable registry, rebooted the same edge disk, and retained
+v3 as the bootc rollback deployment. The switch emitted the known non-fatal
+pruning message `Listing images: No such file or directory`; `bootc status`
+still reported the v4 deployment staged and, after reboot, booted.
+
+| Check | v3 before switch | v4 after switch |
+|---|---|---|
+| `/version` release | `anomalynet-v3` | `anomalynet-v4` |
+| `/version` SHA | `4451989831e5551be121a687cfdb6baafc5b456703c47d64eac74b4ed7554edb` | `72976726b9205f66f0e2c006b71c8b8312907faeda1962d714b0d7c02a0c2fbb` |
+| `/healthz` | `{"ok": true}` | `{"ok": true}` |
+| normal probability | `0.9982409198829229` | `0.9982758822339828` |
+| anomaly probability | `1.0` | `1.0` |
+| kernel | PREEMPT_RT | PREEMPT_RT |
+
+The embedded v4 `model-manifest.json` matched the release and SHA above, and
+`/etc/chunked-bootc-version` reported `anomalynet-v4`. `bootc status --json`
+after reboot reported the v4 registry image digest
+`sha256:cfb19da5cfa698106190810be7092b4dc0bf235a8348e0be312400e2124ca62c`
+as booted and the v3 `localhost/anomalynet-v3:direct` deployment as rollback.
+Both normal and anomaly classifications remained correct; the normal score
+changed slightly as expected from the fine-tuned payload, while the anomaly
+score remained saturated at `1.0`. This completes the real v3 → v4 bootc
+switch acceptance test.
