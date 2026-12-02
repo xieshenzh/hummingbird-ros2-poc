@@ -185,7 +185,14 @@ spec:
                 test -f "$kas_file"
                 export BOOTC_MODEL_RELEASE="$(params.release)"
                 sed -i "s#/workspace/cache#$cache_root#g" "$kas_file"
-                 kas checkout "$kas_file"
+                # KAS does not reliably preserve the caller environment while
+                # rendering local_conf_header. Materialize the validated run
+                # parameter in this private copy so BitBake cannot fall back
+                # to the generic KAS default (v1).
+                sed -i -E \
+                  "s/^[[:space:]]*BOOTC_MODEL_RELEASE[[:space:]]+\?=[[:space:]]+\"[^\"]*\"/    BOOTC_MODEL_RELEASE = \"$(params.release)\"/" \
+                  "$kas_file"
+                kas checkout "$kas_file"
                  rm -rf "$KAS_WORK_DIR/meta-chunked-bootc"
                  cp -a "$repo_dir/meta-chunked-bootc" "$KAS_WORK_DIR/meta-chunked-bootc"
                  bitbake_bin="$(find "$KAS_WORK_DIR" -path '*/bitbake/bin/bitbake' -type f -print -quit)"
