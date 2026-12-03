@@ -47,6 +47,13 @@ spec:
       type: string
       description: Optional docker:// destination; empty means build-only.
       default: ""
+    - name: qemu-smoke-host
+      type: string
+      description: Optional dedicated Fedora x86_64 QEMU host; empty skips runtime smoke verification.
+      default: ""
+    - name: qemu-smoke-user
+      type: string
+      default: fedora
   workspaces:
     - name: source
     - name: model
@@ -120,6 +127,7 @@ spec:
             type: string
         workspaces:
           - name: source
+          - name: model
         steps:
           - name: copy-and-verify
             image: $(params.builder-image)
@@ -128,11 +136,7 @@ spec:
               set -euo pipefail
               run_dir="$(workspaces.source.path)/runs/$(context.pipelineRun.name)"
               root="$run_dir/repo/yocto-poc/bootc-chunked-inference"
-              # This isolated cluster uses coschedule=workspaces and binds
-              # workspace names to one dedicated PVC. Keep the task on its
-              # single source mount; approved inputs are staged at the PVC
-              # root, with the checked-in release as a fallback.
-              input="$(workspaces.source.path)"
+              input="$(workspaces.model.path)"
               release="$(params.release)"
               expected="$(params.expected-sha256)"
               expected_manifest="$(params.expected-manifest-sha256)"
@@ -191,6 +195,8 @@ spec:
       workspaces:
         - name: source
           workspace: source
+        - name: model
+          workspace: model
 
     - name: yocto-build
       runAfter: [stage-approved-model]
@@ -379,6 +385,33 @@ spec:
         - name: source
           workspace: source
 
+    - name: qemu-smoke
+      runAfter: [validate-artifact]
+      when:
+        - input: $(params.qemu-smoke-host)
+          operator: notin
+          values: [""]
+      taskRef:
+        name: anomalynet-ec2-qemu-smoke
+      params:
+        - name: artifact-run-id
+          value: $(context.pipelineRun.name)
+        - name: deployment-host
+          value: $(params.qemu-smoke-host)
+        - name: deployment-user
+          value: $(params.qemu-smoke-user)
+        - name: runner-image
+          value: $(params.yocto-builder-image)
+        - name: release
+          value: $(params.model-release)
+        - name: model-sha256
+          value: $(params.model-sha256)
+        - name: manifest-sha256
+          value: $(params.model-manifest-sha256)
+      workspaces:
+        - name: source
+          workspace: source
+
     - name: publish-oci
       runAfter: [validate-artifact]
       when:
@@ -394,6 +427,7 @@ spec:
         workspaces:
           - name: source
           - name: registry-auth
+            optional: true
         steps:
           - name: copy
             image: $(params.builder-image)

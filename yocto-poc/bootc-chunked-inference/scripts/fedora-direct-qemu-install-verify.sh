@@ -4,8 +4,20 @@
 # No host-side raw image is created and no EC2 NVMe device is touched.
 set -euo pipefail
 
-work=${1:?usage: $0 <work-dir> <oci-layout-dir>}
-oci=${2:?usage: $0 <work-dir> <oci-layout-dir>}
+work=${1:?usage: $0 <work-dir> <oci-layout-dir> <release> <model-sha256> <manifest-sha256>}
+oci=${2:?usage: $0 <work-dir> <oci-layout-dir> <release> <model-sha256> <manifest-sha256>}
+release=${3:?usage: $0 <work-dir> <oci-layout-dir> <release> <model-sha256> <manifest-sha256>}
+model_sha=${4:?usage: $0 <work-dir> <oci-layout-dir> <release> <model-sha256> <manifest-sha256>}
+manifest_sha=${5:?usage: $0 <work-dir> <oci-layout-dir> <release> <model-sha256> <manifest-sha256>}
+[[ "$release" =~ ^anomalynet-[A-Za-z0-9._-]+$ ]] || { echo "invalid release: $release" >&2; exit 2; }
+[[ "$model_sha" =~ ^[0-9a-f]{64}$ && "$manifest_sha" =~ ^[0-9a-f]{64}$ ]] || {
+  echo "expected model and manifest SHA-256 values must be 64 lowercase hex characters" >&2
+  exit 2
+}
+case "$work" in
+  /var/tmp/anomalynet-qemu-*/work) ;;
+  *) echo "work directory must be a unique /var/tmp/anomalynet-qemu-*/work path" >&2; exit 2 ;;
+esac
 base_url=${FEDORA_CLOUD_URL:-https://download.fedoraproject.org/pub/fedora/linux/releases/44/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-44-1.7.x86_64.qcow2}
 base="$work/installer-base.qcow2"
 installer="$work/installer.qcow2"
@@ -15,9 +27,52 @@ key="$work/ssh_key"
 mkdir -p "$work"
 chmod 700 "$work"
 test -f "$oci/index.json"
-for c in curl cloud-localds qemu-img qemu-system-x86_64 ssh scp ssh-keygen; do
+for c in curl cloud-localds qemu-img qemu-system-x86_64 ssh scp ssh-keygen python3; do
   command -v "$c" >/dev/null || { echo "missing required command: $c" >&2; exit 2; }
 done
+
+port_locks=()
+cleanup_qemu() {
+  for pidfile in "$work/qemu.pid" "$work/edge.pid"; do
+    if [[ -s "$pidfile" ]]; then
+      pid=$(cat "$pidfile")
+      kill "$pid" 2>/dev/null || true
+      rm -f "$pidfile"
+    fi
+  done
+  for lock in "${port_locks[@]}"; do
+    rmdir "$lock" 2>/dev/null || true
+  done
+}
+trap cleanup_qemu EXIT
+
+reserve_host_port() {
+  for _ in $(seq 1 30); do
+    candidate=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
+    lock="/var/tmp/anomalynet-qemu-port-$candidate.lock"
+    if ! mkdir "$lock" 2>/dev/null; then
+      continue
+    fi
+    if python3 - "$candidate" <<'CHECK_PORT'
+import socket, sys
+sock = socket.socket()
+try:
+    sock.bind(("127.0.0.1", int(sys.argv[1])))
+except OSError:
+    sys.exit(1)
+finally:
+    sock.close()
+CHECK_PORT
+    then
+      port_locks+=("$lock")
+      RESERVED_PORT=$candidate
+      return 0
+    fi
+    rmdir "$lock" 2>/dev/null || true
+  done
+  echo "unable to reserve a free localhost port for QEMU forwarding" >&2
+  return 1
+}
 
 [[ -s "$base" ]] || curl -fL --retry 3 -o "$base" "$base_url"
 qemu-img info "$base" | grep -q 'file format: qcow2'
@@ -47,16 +102,20 @@ EOF
 cloud-localds "$seed" "$work/user-data" "$work/meta-data"
 
 rm -f "$work/installer.log" "$work/qemu.pid"
+reserve_host_port
+installer_port=$RESERVED_PORT
+reserve_host_port
+edge_port=$RESERVED_PORT
 qemu-system-x86_64 -name anomalynet-direct-installer -cpu max -M q35 -m 2048 -smp 2 \
   -drive "file=$installer,if=virtio,format=qcow2" \
   -drive "file=$edge,if=virtio,format=qcow2" \
   -drive "file=$seed,if=virtio,format=raw,readonly=on" \
-  -netdev user,id=n0,hostfwd=tcp:127.0.0.1:2222-:22 \
+  -netdev user,id=n0,hostfwd=tcp:127.0.0.1:"$installer_port"-:22 \
   -device virtio-net-pci,netdev=n0 -display none \
   -serial "file:$work/installer.log" -daemonize -pidfile "$work/qemu.pid"
 
-gssh() { ssh -p 2222 -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i "$key" direct@127.0.0.1 "$@"; }
-gscp() { scp -P 2222 -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i "$key" "$@"; }
+gssh() { ssh -p "$installer_port" -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i "$key" direct@127.0.0.1 "$@"; }
+gscp() { scp -P "$installer_port" -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i "$key" "$@"; }
 ready=false
 for _ in $(seq 1 120); do gssh true 2>/dev/null && ready=true && break || sleep 5; done
 if [[ "$ready" != true ]]; then tail -100 "$work/installer.log" >&2; exit 1; fi
@@ -73,12 +132,15 @@ gscp "$work/direct-oci.tar" direct@127.0.0.1:/var/tmp/direct-oci.tar
 cat > "$work/install-guest.sh" <<'GUEST'
 #!/usr/bin/env bash
 set -euo pipefail
+release=${1:?missing release}
+[[ "$release" =~ ^anomalynet-[A-Za-z0-9._-]+$ ]]
 oci=/var/tmp/oci; mnt=/target; wrap=/var/tmp/skopeo-wrap; cfg=/var/tmp/containers-cfg; assets=/var/tmp/direct-assets
 mkdir -p "$oci" "$assets" "$wrap" "$cfg"
 tar -C "$oci" -xf /var/tmp/direct-oci.tar
 sudo podman pull "oci:$oci" >/dev/null
 id=$(sudo podman images --format '{{.ID}}' | head -1); test -n "$id"
-sudo podman tag "$id" localhost/anomalynet-v3:direct
+image="localhost/${release}:smoke"
+sudo podman tag "$id" "$image"
 wrap_tool() { printf '#!/bin/sh\nexec /host-lib64/ld-linux-x86-64.so.2 --library-path /host-lib:/host-lib64 /usr/bin/%s.real "$@"\n' "$1" > "$wrap/$1"; chmod +x "$wrap/$1"; }
 for t in skopeo findmnt lsblk blkid fstrim fsfreeze sfdisk podman conmon crun; do wrap_tool "$t"; done
 printf '#!/bin/sh\nexec /host-lib64/ld-linux-x86-64.so.2 --library-path /host-lib:/host-lib64 /usr/libexec/podman/netavark.real "$@"\n' > "$wrap/netavark"
@@ -100,7 +162,7 @@ sudo podman run --rm --privileged --pid=host --network=host --security-opt label
   -v /usr/bin/skopeo:/usr/bin/skopeo.real:ro -v /usr/libexec/podman:/usr/libexec/podman:ro \
   $tools -v /lib:/host-lib:ro -v /lib64:/host-lib64:ro -v "$cfg":/etc/containers:ro \
   -v /dev:/dev -v "$mnt":/target -e PATH=/usr/local/bin/skopeo-dir:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-  localhost/anomalynet-v3:direct bootc install to-filesystem /target --target-transport containers-storage --target-imgref localhost/anomalynet-v3:direct --disable-selinux
+  "$image" bootc install to-filesystem /target --target-transport containers-storage --target-imgref "$image" --disable-selinux
 sudo mount -o remount,rw "$mnt"
 for d in "$mnt"/ostree/deploy/default/deploy/*.0; do sudo chattr -i "$d" 2>/dev/null || true; sudo rm -f "$d/sysroot"; sudo mkdir -p "$d/sysroot" "$d/dev" "$d/proc" "$d/sys" "$d/boot"; done
 sudo mkdir -p "$mnt/root/.ssh"; sudo cp /home/direct/.ssh/authorized_keys "$mnt/root/.ssh/authorized_keys"; sudo chmod 700 "$mnt/root/.ssh"; sudo chmod 600 "$mnt/root/.ssh/authorized_keys"
@@ -110,7 +172,7 @@ sudo umount "$mnt/boot/efi"; sudo umount "$mnt"; echo direct_install=passed
 GUEST
 chmod 755 "$work/install-guest.sh"
 gscp "$work/install-guest.sh" direct@127.0.0.1:/var/tmp/install-guest.sh
-gssh 'sudo /var/tmp/install-guest.sh'
+gssh "sudo /var/tmp/install-guest.sh '$release'"
 gscp direct@127.0.0.1:/var/tmp/direct-assets/vmlinuz "$work/vmlinuz"
 gscp direct@127.0.0.1:/var/tmp/direct-assets/initramfs.img "$work/initramfs.img"
 gscp direct@127.0.0.1:/var/tmp/direct-assets/kargs "$work/kargs"
@@ -123,24 +185,41 @@ fi
 
 qemu-system-x86_64 -name anomalynet-edge-direct -cpu max -M q35 -m 2048 -smp 2 \
   -kernel "$work/vmlinuz" -initrd "$work/initramfs.img" -append "$(cat "$work/kargs") console=ttyS0,115200n8" \
-  -drive "file=$edge,if=virtio,format=qcow2" -netdev user,id=n0,hostfwd=tcp:127.0.0.1:2223-:22 \
+  -drive "file=$edge,if=virtio,format=qcow2" -netdev user,id=n0,hostfwd=tcp:127.0.0.1:"$edge_port"-:22 \
   -device virtio-net-pci,netdev=n0 -display none -serial "file:$work/edge.log" -daemonize -pidfile "$work/edge.pid"
-for _ in $(seq 1 60); do grep -q 'Generic edge inference service' "$work/edge.log" && break || sleep 5; done
-grep -q 'Generic edge inference service' "$work/edge.log"
-grep -q 'Simulated edge-device identity and temperature agent' "$work/edge.log"
-edge_ssh() { ssh -p 2223 -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i "$key" root@127.0.0.1 "$@"; }
+edge_ssh() { ssh -p "$edge_port" -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i "$key" root@127.0.0.1 "$@"; }
 edge_ready=false
-for _ in $(seq 1 60); do edge_ssh true 2>/dev/null && edge_ready=true && break || sleep 5; done
-[[ "$edge_ready" == true ]]
-edge_ssh sh -s <<'GUEST_CHECK'
+for _ in $(seq 1 60); do
+  if edge_ssh 'wget -qO- http://127.0.0.1:8080/healthz' >/dev/null 2>&1; then
+    edge_ready=true
+    break
+  fi
+  sleep 5
+done
+if [[ "$edge_ready" != true ]]; then
+  tail -100 "$work/edge.log" >&2
+  exit 1
+fi
+edge_ssh sh -s -- "$release" "$model_sha" <<'GUEST_CHECK'
 set -eu
-wget -qO- http://127.0.0.1:8080/healthz
-wget -qO- http://127.0.0.1:8080/version
+expected_release=$1
+expected_sha=$2
+health=$(wget -qO- http://127.0.0.1:8080/healthz)
+printf 'health=%s\n' "$health"
+printf '%s' "$health" | python3 -c 'import json,sys; assert json.load(sys.stdin).get("ok") is True'
+version=$(wget -qO- http://127.0.0.1:8080/version)
+printf 'version=%s\n' "$version"
+printf '%s' "$version" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("version")==sys.argv[1], d; assert d.get("sha256")==sys.argv[2], d; assert d.get("format")=="json-anomalynet", d' "$expected_release" "$expected_sha"
+test "$(cat /etc/chunked-bootc-version)" = "$expected_release"
+bootc status --json
+uname -a
 normal=$(wget -qO- --header='Content-Type: application/json' --post-data='{"samples":[50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50]}' http://127.0.0.1:8080/infer)
 anomaly=$(wget -qO- --header='Content-Type: application/json' --post-data='{"samples":[50,50,50,50,50,50,50,50,50,50,50,50,110,110,110,110,110,110,110,110,110,110,110,110,110,110,110,110,110,110,110,110]}' http://127.0.0.1:8080/infer)
 printf 'normal=%s\nanomaly=%s\n' "$normal" "$anomaly"
-printf '%s' "$normal" | grep -q 'classification.*normal'
-printf '%s' "$anomaly" | grep -q 'classification.*anomaly'
+printf '%s' "$normal" | python3 -c 'import json,sys; assert json.load(sys.stdin).get("classification")=="normal"'
+printf '%s' "$anomaly" | python3 -c 'import json,sys; assert json.load(sys.stdin).get("classification")=="anomaly"'
 GUEST_CHECK
 echo model_inference=passed
 echo direct_edge_boot=passed
+printf 'release=%s\nmodel_sha256=%s\nmanifest_sha256=%s\nboot=passed\nhealth=passed\ninference_normal=passed\ninference_anomaly=passed\n' \
+  "$release" "$model_sha" "$manifest_sha" > "$work/result.txt"

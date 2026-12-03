@@ -92,13 +92,14 @@ feeding a candidate through the same build, artifact, and deployment gates.
 ### R5 — Resource scope, credentials, commits, and journal: partial
 
 The previous retry used dedicated labeled resources, a namespace-local SSH
-Secret, internal-only image publication, and exact run-scoped cleanup. For the
-fresh-cluster execution, repeat ownership/capability preflight, preserve the
-local-only publication boundary, and document exact resource cleanup. Commit
-the reviewed implementation and evidence with `Purpose:`, `Approach:`, and
-`Assisted-by:` sections naming the actual assistant model. Keep secrets out of
-Git. Update the journal with fresh-cluster run IDs and immutable evidence, then
-complete the sign-off table only when each request is fully verified.
+Secret, internal-only image publication, and exact run-scoped cleanup. The
+smoke-task/harness implementation and handoff documentation are now committed
+locally; they have not been pushed. For the fresh-cluster execution, repeat
+ownership/capability preflight, preserve the local-only publication boundary,
+and document exact resource cleanup. Keep secrets out of Git. Update the
+journal with fresh-cluster run IDs and immutable evidence, then complete the
+sign-off table only when each request is fully verified. R5 remains partial
+until that fresh-cluster closeout is complete.
 
 ## First steps in tomorrow's fresh clusters
 

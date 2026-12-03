@@ -56,6 +56,45 @@ PipelineRun uses the namespace-local `anomalynet-vm-ssh` Secret with
 `privateKey` and `knownHosts`; no credential is checked into the repository.
 Replace the example hostname before creating the PipelineRun.
 
+The Phase 4 Pipeline now has an optional `qemu-smoke` task after
+`validate-artifact`. Set `qemu-smoke-host` to enable it; leave it empty for a
+build-and-validation-only run. The task checks the validator's release, model
+hash, manifest hash, and `linux/amd64` identity before transferring the OCI
+layout. On the dedicated Fedora host it runs the direct installer against a
+unique `/var/tmp/anomalynet-qemu-<PipelineRun>` directory, creates only
+disposable QEMU qcow2 disks, boots the installed image, and checks the runtime
+model version/hash, health endpoint, and both inference classes. It never
+formats or writes an EC2 host NVMe device. The ordinary Phase 4 pipeline still
+leaves `publish-image` empty; the retry02 smoke run separately pushed the
+already-built OCI into its owned OpenShift ImageStream, not to an external
+registry.
+On success it copies serial logs and a result summary into the PipelineRun
+output workspace and removes only that run's temporary directory; a failed run
+retains its exact temporary directory for diagnosis.
+
+The runtime step requires the namespace-local `anomalynet-vm-ssh` Secret, a
+digest-pinned runner image with `ssh`, `scp`, `tar`, and Python 3, and the
+namespace-local `anomalynet-v4-qemu-helper` ConfigMap. The Phase 4
+`yocto-bootc-builder` image already has the required client tools and can be
+reused as the runner; pass its immutable digest as `runner-image` to the
+standalone Pipeline. The integrated Phase 4 Pipeline uses its existing
+`yocto-builder-image` digest directly.
+The ConfigMap carries the current helper so an older artifact workspace does
+not need a newer source checkout. Create or refresh that owned ConfigMap with
+`bash scripts/apply-qemu-helper-configmap.sh <dedicated-namespace>` after
+reviewing its server-side dry-run. This remains a PoC smoke check, not a
+production promotion or a semantic upgrade/rollback test.
+
+For an already completed Phase 4 artifact, apply the labeled Task and standalone
+Pipeline from `phase5/tekton-qemu-smoke-task.yaml` in the dedicated artifact
+namespace, then create a PipelineRun with the source PVC workspace, the
+artifact's PipelineRun name as `artifact-run-id`, the expected release and
+hashes, the reachable deployment host, and the digest-pinned runner image.
+The standalone path avoids rebuilding the artifact. The
+`phase4-tekton-pipeline.yaml` integration uses the same Task for future builds;
+install the Task resource before running that Pipeline with `qemu-smoke-host`
+set.
+
 The old raw-conversion repair procedure below is retained as historical
 documentation only; it is not used by the direct-install PipelineRun.
 
