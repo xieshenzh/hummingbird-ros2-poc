@@ -4,19 +4,19 @@
 # No host-side raw image is created and no EC2 NVMe device is touched.
 set -euo pipefail
 
-work=${1:?usage: $0 <work-dir> <oci-layout-dir> <release> <model-sha256> <manifest-sha256> [verify|install-only] [registry-image-ref]}
+work=${1:?usage: $0 <work-dir> <oci-layout-dir> <release> <model-sha256> <manifest-sha256> [verify|install-only|runtime-install-only] [registry-image-ref]}
 oci=${2:?usage: $0 <work-dir> <oci-layout-dir> <release> <model-sha256> <manifest-sha256>}
 release=${3:?usage: $0 <work-dir> <oci-layout-dir> <release> <model-sha256> <manifest-sha256>}
-model_sha=${4:?usage: $0 <work-dir> <oci-layout-dir> <release> <model-sha256> <manifest-sha256>}
-manifest_sha=${5:?usage: $0 <work-dir> <oci-layout-dir> <release> <model-sha256> <manifest-sha256>}
+model_sha=${4-}
+manifest_sha=${5-}
 mode=${6:-verify}
 source_ref=${7:-}
-[[ "$mode" == verify || "$mode" == install-only ]] || { echo "invalid mode: $mode" >&2; exit 2; }
-[[ -z "$source_ref" || ( "$mode" == install-only && "$source_ref" =~ ^10\.0\.2\.2:[0-9]+/[a-z0-9/._-]+@sha256:[0-9a-f]{64}$ ) ]] || {
+[[ "$mode" == verify || "$mode" == install-only || "$mode" == runtime-install-only ]] || { echo "invalid mode: $mode" >&2; exit 2; }
+[[ -z "$source_ref" || ( "$mode" != verify && "$source_ref" =~ ^10\.0\.2\.2:[0-9]+/[a-z0-9/._-]+@sha256:[0-9a-f]{64}$ ) ]] || {
   echo "invalid digest-pinned source registry reference" >&2; exit 2;
 }
 [[ "$release" =~ ^anomalynet-[A-Za-z0-9._-]+$ ]] || { echo "invalid release: $release" >&2; exit 2; }
-[[ "$model_sha" =~ ^[0-9a-f]{64}$ && "$manifest_sha" =~ ^[0-9a-f]{64}$ ]] || {
+[[ "$mode" == runtime-install-only || ( "$model_sha" =~ ^[0-9a-f]{64}$ && "$manifest_sha" =~ ^[0-9a-f]{64}$ ) ]] || {
   echo "expected model and manifest SHA-256 values must be 64 lowercase hex characters" >&2
   exit 2
 }
@@ -82,10 +82,14 @@ CHECK_PORT
 }
 
 [[ -s "$base" ]] || curl -fL --retry 3 -o "$base" "$base_url"
+if [[ "$mode" == runtime-install-only ]]; then
+  # Fedora-Cloud-44-1.7-x86_64-CHECKSUM (Cloud Base Generic, non-UKI).
+  printf '%s  %s\n' 28680fe5b371a5a82ebf43a31926e086a168e59949d03969c5093e7071f90b7f "$base" | sha256sum -c -
+fi
 qemu-img info "$base" | grep -q 'file format: qcow2'
 [[ -s "$installer" ]] || qemu-img create -f qcow2 -F qcow2 -b "$base" "$installer" >/dev/null
 edge_size=4G
-if [[ "$mode" == install-only ]]; then edge_size=8G; fi
+if [[ "$mode" != verify ]]; then edge_size=8G; fi
 [[ -s "$edge" ]] || qemu-img create -f qcow2 "$edge" "$edge_size" >/dev/null
 [[ -s "$key" ]] || ssh-keygen -q -t ed25519 -N '' -f "$key"
 pub=$(cat "$key.pub")
@@ -212,7 +216,7 @@ fi
 wait "$installer_pid"
 installer_pid=
 
-if [[ "$mode" == install-only ]]; then
+if [[ "$mode" != verify ]]; then
   printf 'release=%s\nmodel_sha256=%s\nmanifest_sha256=%s\ninstall=passed\n' \
     "$release" "$model_sha" "$manifest_sha" > "$work/install-result.txt"
   echo "disposable source disk installed; runtime boot deferred to the same-disk lifecycle harness"

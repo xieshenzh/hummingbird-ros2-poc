@@ -1,0 +1,186 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: anomalynet-split-operation
+  labels:
+    app.kubernetes.io/part-of: anomalynet-split
+spec:
+  description: Invoke a pinned runtime build, model package, or model-only lifecycle test.
+  params:
+    - name: operation
+    - name: git-url
+      default: https://github.com/xieshenzh/hummingbird-ros2-poc.git
+    - name: git-revision
+    - name: runner-image
+    - name: runtime-run-id
+      default: ''
+    - name: model-version
+      default: ''
+    - name: input-id
+      default: ''
+    - name: model-run-id
+      default: ''
+    - name: deployment-host
+      default: ''
+    - name: deployment-user
+      default: fedora
+    - name: registry-image
+      default: ''
+  workspaces:
+    - name: storage
+  volumes:
+    - name: vm-ssh
+      secret:
+        secretName: anomalynet-model-vm-ssh
+        optional: true
+  steps:
+    - name: execute
+      image: $(params.runner-image)
+      volumeMounts:
+        - name: vm-ssh
+          mountPath: /var/run/model-vm-ssh
+          readOnly: true
+      args:
+        - $(params.operation)
+        - $(params.git-url)
+        - $(params.git-revision)
+        - $(params.runner-image)
+        - $(params.runtime-run-id)
+        - $(params.model-version)
+        - $(params.input-id)
+        - $(params.deployment-host)
+        - $(params.deployment-user)
+        - $(params.registry-image)
+        - $(workspaces.storage.path)
+        - $(context.taskRun.name)
+        - $(params.model-run-id)
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+        op=$1 url=$2 revision=$3 runner=$4 runtime_run=$5 version=$6 input=$7
+        host=$8 user=$9 registry=${10} storage=${11} task_run=${12} model_run=${13}
+        [[ "$revision" =~ ^[0-9a-f]{40}$ && "$runner" =~ @sha256:[0-9a-f]{64}$ ]]
+        [[ "$url" =~ ^https://[^[:space:]]+$ ]]
+        safe_id() { [[ "$1" =~ ^[a-z0-9][a-z0-9.-]*$ && "$1" != *..* ]]; }
+        safe_id "$task_run"
+        checkout=$(mktemp -d)
+        trap 'rm -rf -- "$checkout"' EXIT
+        git init -q "$checkout"
+        git -C "$checkout" fetch --no-tags --depth=1 "$url" "$revision"
+        git -C "$checkout" checkout --detach FETCH_HEAD
+        test "$(git -C "$checkout" rev-parse HEAD)" = "$revision"
+        repo="$checkout/yocto-poc/bootc-chunked-inference"
+        case "$op" in
+          build-runtime)
+            mkdir -p "$storage/runtime-runs"
+            run="$storage/runtime-runs/$task_run"
+            bash "$repo/scripts/build-anomalynet-runtime.sh" "$run" "$storage/cache" "$runner"
+            printf '%s\n' "$revision" > "$run/source-commit"
+            ;;
+          package-model|verify-lifecycle)
+            safe_id "$input"
+            model_run=${model_run:-$task_run}
+            safe_id "$model_run"
+            inputs="$storage/inputs/$input"
+            models="$storage/model-runs/$model_run"
+            if [[ "$op" == package-model ]]; then
+              [[ "$version" == v3 || "$version" == v4 ]]
+              mkdir -p "$models"
+              python3 - "$repo" "$inputs" "$models" "$version" <<'PY'
+        import importlib.util
+        from pathlib import Path
+        import sys
+
+        repo, inputs, models = map(Path, sys.argv[1:4])
+        version = sys.argv[4]
+        spec = importlib.util.spec_from_file_location('oci', repo / 'scripts/model-oci.py')
+        oci = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(oci)
+        pairing = oci.load_pairing(inputs / (version + '.json'))
+        if pairing['release'] != 'anomalynet-' + version:
+            raise ValueError('pairing release does not match the requested version')
+        oci.pack(inputs / version, models / (version + '.oci'), pairing['release'],
+                 pairing['model_sha256'], pairing['model_manifest_sha256'],
+                 expected_digest=pairing['model_digest'])
+        (models / (version + '-pairing.json')).write_bytes(oci.encode(pairing))
+        PY
+            else
+              safe_id "$runtime_run"
+              mkdir -p "$storage/evidence"
+              runtime="$storage/runtime-runs/$runtime_run/anomalynet-runtime-image-hybrid.oci"
+              bash "$repo/scripts/tekton-model-lifecycle.sh" "$repo" "$runtime" "$models" "$inputs" \
+                "$storage/evidence/$task_run" "$task_run" "$host" "$user" "$registry" /var/run/model-vm-ssh
+            fi
+            ;;
+          *) echo "unknown split operation: $op" >&2; exit 2 ;;
+        esac
+---
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: anomalynet-model-only
+  labels:
+    app.kubernetes.io/part-of: anomalynet-split
+spec:
+  description: Package and verify two model updates against an existing validated runtime. No Yocto task.
+  params:
+    - name: git-revision
+    - name: runner-image
+    - name: runtime-run-id
+    - name: input-id
+    - name: deployment-host
+    - name: deployment-user
+      default: fedora
+    - name: registry-image
+  workspaces:
+    - name: storage
+  tasks:
+    - name: package
+      taskRef:
+        name: anomalynet-split-operation
+      matrix:
+        params:
+          - name: model-version
+            value: [v3, v4]
+      params:
+        - name: operation
+          value: package-model
+        - name: git-revision
+          value: $(params.git-revision)
+        - name: runner-image
+          value: $(params.runner-image)
+        - name: input-id
+          value: $(params.input-id)
+        - name: model-run-id
+          value: $(context.pipelineRun.name)
+      workspaces:
+        - name: storage
+          workspace: storage
+          subPath: split
+    - name: verify
+      runAfter: [package]
+      taskRef:
+        name: anomalynet-split-operation
+      params:
+        - name: operation
+          value: verify-lifecycle
+        - name: git-revision
+          value: $(params.git-revision)
+        - name: runner-image
+          value: $(params.runner-image)
+        - name: runtime-run-id
+          value: $(params.runtime-run-id)
+        - name: input-id
+          value: $(params.input-id)
+        - name: model-run-id
+          value: $(context.pipelineRun.name)
+        - name: deployment-host
+          value: $(params.deployment-host)
+        - name: deployment-user
+          value: $(params.deployment-user)
+        - name: registry-image
+          value: $(params.registry-image)
+      workspaces:
+        - name: storage
+          workspace: storage
+          subPath: split

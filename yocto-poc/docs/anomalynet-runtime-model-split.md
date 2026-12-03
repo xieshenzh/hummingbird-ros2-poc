@@ -1,6 +1,6 @@
 # Split the AnomalyNet bootc runtime and model images
 
-**Next implementation goal · 2026-12-03 · proposed, not implemented**
+**2026-12-03 · implementation in review; end-to-end verification pending**
 
 Build the x86_64 PREEMPT_RT runtime once with Yocto. Package v3 and v4 model releases separately as data-only OCI images outside BitBake. Install the runtime on one QCOW2 and serve v3 → v4 → v3 without changing the OS deployment, rebooting the guest, or contacting a registry for rollback. Keep the existing combined image and its release checklist as a separate supported path.
 
@@ -53,3 +53,38 @@ Build the x86_64 PREEMPT_RT runtime once with Yocto. Package v3 and v4 model rel
 | Release closeout | Record Git SHA, provenance of independently approved hashes, exact runtime and model digests, PipelineRun IDs, per-stage results, recovery tests, and cleanup in the project journal. Keep archive-derived smoke evidence distinct from release approval. |
 
 **First milestone:** a single Tekton-built, model-free runtime serves v3 then v4 on one continuously running QCOW2. Finish offline rollback, interruption recovery, and the independent release evidence before marking the split complete.
+
+## Implementation and evidence
+
+The standalone model packager (`scripts/model-oci.py pack`) takes a release directory, a new OCI output directory, the release name, and the two independently supplied SHA-256 values. `verify` takes the layout, release, both hashes, and `--digest`. The approved pairing is a separate JSON document with `schema_version: 1`, `release`, `format: "json-anomalynet"`, `runtime_digest`, `model_digest`, `model_sha256`, and `model_manifest_sha256`. The first two digests use `sha256:<hex>`; the two file hashes are bare lowercase hex. Pass the pairing through the trusted release channel separately from the registry.
+
+The guest accepts `edge-model activate <pairing.json> <registry/repository>` as root. Registry copies preserve the approved digest; `--authfile` can supply registry credentials. The unauthenticated `--test-registry` mode is limited to QEMU's `10.0.2.2:<port>`. `edge-model status` records deployment and model evidence; `edge-model rollback` requires only the previously validated bytes under `/var/lib/edge-inference/`. The recovery service clears any pending selection before inference starts and checks the pairing against the actual booted runtime digest.
+
+### Standalone smoke
+
+The two retained fixtures were packaged on macOS and reproduced by the Debian builder. Skopeo copied each through a run-scoped EC2 registry and back to an OCI layout without changing its manifest digest. The layouts, reports, and transport log are retained under `artifacts/anomalynet-split-model-smoke-20261203/`:
+
+| Release | Model-only OCI manifest digest |
+|---|---|
+| `anomalynet-v3` | `sha256:02ab61803ec449af4a58d1a5f1e68ec2b96df91e151446b55e149e1396eb525f` |
+| `anomalynet-v4` | `sha256:6648244862ce9560dcbb7dcae013d4eeea2d20c76c74d3081897ab6abc121a07` |
+
+`scripts/build-anomalynet-runtime.sh <new-output-dir> <cache-dir> <builder-digest>` runs inside the pinned Yocto builder. It records resolved BitBake settings and gates the hybrid OCI image for model absence and required runtime files. `scripts/model-lifecycle-check.py` accepts that layout, both model layouts, and both pairing records. `--verify-recovery` interrupts the actual guest activation process before writing the pending selection and again after the candidate serves inference but before commit. The harness reboots the same disk after each interruption and checks that v3 is ready and the pending selection is cleared. `--alternate-runtime-layout` switches to a distinct runtime without a matching pairing, checks that inference is inactive, and rolls back to the original runtime on the same disk.
+
+The existing inference service reported ready and healthy with both reference classifications for v3, v4, and v3 again in three host processes (`host-inference.jsonl`). All 18 local regression tests passed; OpenShift admitted the Task and Pipeline on server-side dry-run.
+
+The first standalone build exposed a task-ordering race: split `do_rootfs` looked for `bzImage` while the kernel's deployment task was still running. With explicit dependencies on both boot assets, the `review04` rebuild passed all 3,563 BitBake tasks and the model-free `linux/amd64` OCI gate. Its manifest digest is `sha256:1ae643cbcb7f54fece65ce37033f73e7e0f81d331d14784e117c6857925157d5`; the source archive is `sha256:56322e4f744cc3af72c52d6f3be094f7440934db7119fbe1970675cb7937155b`. Build logs, resolved settings, and OCI validation are under `artifacts/anomalynet-split-model-smoke-20261203/runtime-review04/`.
+
+The first QCOW2 boot reported `6.6.162-rt31-yocto-preempt-rt` and `PREEMPT_RT` on the serial console. The lifecycle harness stopped at its initial boot-ID assertion because it compared SSH output containing a diagnostic line with the guest UUID; evidence is under `artifacts/anomalynet-split-model-smoke-20261203/qemu-04/`. Run `06` uses the corrected harness against the same runtime digest for the live swap and simulated persisted-checkpoint reboots. Run `08` is queued separately for explicit activation-process interruption and reboot. The separately versioned `anomalynet-runtime-os-compat` build passed the model-free OCI gate with digest `sha256:66a60cb8f77d7148903a6a6b7bed51da166f8d4041f38540ec6d5e96818d5b12`; build evidence is under `artifacts/anomalynet-split-model-smoke-20261203/runtime-alternate01/`. Its unpaired-OS scenario (run `07`) and the other follow-up guest results are pending.
+
+Run `06` was stopped after the Fedora installer VM reported a Cloud-init dependency failure, produced no new serial output for over ten minutes, and never accepted SSH. The target QCOW2 had not yet been installed. Logs are under `artifacts/anomalynet-split-model-smoke-20261203/qemu-06/`. The retry runs the live swap and explicit activation-process interruptions in run `08`, followed by the separate OS compatibility scenario in run `07`.
+
+Run `08` passed. A single QCOW2 served v3 → v4 → the original v3, with the registry removed before rollback. Both rejected candidates left the original service running. The live observations all have boot ID `06763df2-b7e6-4109-856d-ae43fffc722c`, runtime digest `sha256:1ae643cbcb7f54fece65ce37033f73e7e0f81d331d14784e117c6857925157d5`, and OSTree deployment `bcdda6c6ee8115eb7ef6469d059a7d1c15db7b8e7cb813e46002d03d7873e1d2.0`. Every observation recorded `PREEMPT_RT`, both on-disk hashes, readiness, health, release identity, and both expected inference classifications. Each interrupted activation was followed by a reboot of the same disk; both boots recovered the original v3, with different boot IDs and the same OSTree deployment. Results, exact pairings, serial output, and interruption logs are under `artifacts/anomalynet-split-model-smoke-20261203/qemu-08/`.
+
+Run `07` passed the separate OS compatibility and rollback scenario. On one QCOW2, the alternate runtime booted as OSTree deployment `2ec96d4227e56e7cec50a411c8bcff048b522f825570e6cd24f476ebf5ab5844.0`, left inference inactive without a matching pairing, and preserved the previously verified v3 selection. `bootc switch` staged the exact alternate digest before returning `1` with `Pruning: Listing images: No such file or directory`; `bootc rollback` returned `0`. After reboot, the original deployment `115acf23d1b93a93f50b2ba5a5a580fea6a1ace5d6e13faf663c9b72892796ee.0` restored PREEMPT_RT and healthy v3 inference with both expected payload hashes and classifications. Results and bootc/serial logs are under `artifacts/anomalynet-split-model-smoke-20261203/qemu-07/`.
+
+### Tekton inputs and outputs
+
+Use `openshift/tekton-anomalynet-split.yaml` and `openshift/tekton-anomalynet-split-runs.yaml` after review and push. The runtime `TaskRun` and the model-only `PipelineRun` use one owned PVC each. On the model-test PVC, stage `split/runtime-runs/<runtime-taskrun>/anomalynet-runtime-image-hybrid.oci/` and `split/inputs/<input-id>/` containing `v3.json`, `v4.json`, and separate `v3/` and `v4/` payload directories. The model-only tasks share the PVC's `split` subpath and write model layouts to `model-runs/<pipelinerun>/` and verification evidence to `evidence/<verification-taskrun>/`, relative to that subpath. A standalone `package-model` or `verify-lifecycle` TaskRun may supply `model-run-id` explicitly. The verification task requires the namespace-local `anomalynet-model-vm-ssh` Secret with `privateKey` and `knownHosts` keys.
+
+The archive-derived v4 manifest-file hash remains smoke-only. The split implementation review, Tekton execution, and independently approved release sign-off are separate gates.

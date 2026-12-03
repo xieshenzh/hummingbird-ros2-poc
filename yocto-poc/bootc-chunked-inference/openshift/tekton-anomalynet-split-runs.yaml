@@ -1,0 +1,59 @@
+# Templates: replace REQUIRED values, submit each document separately, and use
+# PVCs owned by this work. Stage the retained runtime and verified inputs before
+# submitting the model-only PipelineRun. See the split plan for the layout.
+apiVersion: tekton.dev/v1
+kind: TaskRun
+metadata:
+  generateName: anomalynet-runtime-
+  labels:
+    app.kubernetes.io/part-of: anomalynet-split
+    hummingbird.io/owner: REQUIRED_RUN_OWNER
+spec:
+  taskRef:
+    name: anomalynet-split-operation
+  timeout: 8h
+  serviceAccountName: pipeline
+  params:
+    - name: operation
+      value: build-runtime
+    - name: git-revision
+      value: REQUIRED_REVIEWED_COMMIT
+    - name: runner-image
+      value: REQUIRED_DIGEST_PINNED_BUILDER
+  workspaces:
+    - name: storage
+      subPath: split
+      persistentVolumeClaim:
+        claimName: REQUIRED_OWNED_BUILD_PVC
+---
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  generateName: anomalynet-model-only-
+  labels:
+    app.kubernetes.io/part-of: anomalynet-split
+    hummingbird.io/owner: REQUIRED_RUN_OWNER
+spec:
+  pipelineRef:
+    name: anomalynet-model-only
+  timeouts:
+    pipeline: 90m
+  taskRunTemplate:
+    serviceAccountName: pipeline
+  params:
+    - name: git-revision
+      value: REQUIRED_REVIEWED_COMMIT
+    - name: runner-image
+      value: REQUIRED_DIGEST_PINNED_RUNNER
+    - name: runtime-run-id
+      value: REQUIRED_RUNTIME_TASKRUN_NAME
+    - name: input-id
+      value: REQUIRED_INPUT_DIRECTORY_NAME
+    - name: deployment-host
+      value: REQUIRED_DEDICATED_QEMU_HOST
+    - name: registry-image
+      value: REQUIRED_DIGEST_PINNED_REGISTRY
+  workspaces:
+    - name: storage
+      persistentVolumeClaim:
+        claimName: REQUIRED_OWNED_MODEL_TEST_PVC

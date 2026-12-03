@@ -1,0 +1,12 @@
+[Unit]
+Description=Recover AnomalyNet model selection for the booted runtime
+After=local-fs.target
+Before=edge-inference.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/edge-model recover
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
