@@ -1014,3 +1014,56 @@ improved, but no new Tekton PipelineRun or guest deployment was launched.
   and archived-artifact smoke checks are not a substitute for the missing
   pinned PipelineRun, negative pipeline run, deployment/rollback run, and
   training handoff.
+
+## 2026-12-03 — AnomalyNet v4 fresh-PVC cloud smoke retry02
+
+The single authorized fresh-resource retry completed the Phase 4 build and
+artifact validation. The validated OCI was subsequently pushed to the owned
+internal ImageStream and passed a standalone direct-install QEMU smoke test on
+the corrected EC2 host. This is supporting boot/runtime evidence, not the
+checklist's same-disk v3 → v4 → v3 deployment/rollback or full release sign-off.
+
+- Namespace: `anomalynet-phase4-retry-20261202-02`.
+- Fresh shared workspace/cache PVC: `anomalynet-phase4-retry-source-20261202-02`
+  (120 GiB).
+- PipelineRun: `anomalynet-v4-cloud-smoke-20261202-retry02`.
+- Source commit: `b4fd0c73d169d483aff0c5301fa7ddc415792d87`.
+- Build target: `qemux86-64`, `linux/amd64`; builder pinned by digest. The
+  approved-model staging task verified model SHA
+  `72976726b9205f66f0e2c006b71c8b8312907faeda1962d714b0d7c02a0c2fbb` and
+  manifest-file SHA
+  `f5deb804a85f3a11eeb43cbb7b95ecdffbb44263ea837815cb04c0073826e7cb`.
+- PipelineRun completed `True/Completed` at `2026-12-03T06:42:05Z`, after
+  starting at `2026-12-03T04:29:32Z` (2 h 12 min 33 s). Clone, model staging,
+  Yocto build, and final artifact validation all succeeded. The final validator
+  ran six tests; all passed. BitBake attempted 3,130 tasks; 3,126 were
+  up-to-date and all succeeded. Four warnings were reported.
+- Final OCI artifact validation: PASS for `anomalynet-v4`, `linux/amd64`; model
+  SHA `72976726b9205f66f0e2c006b71c8b8312907faeda1962d714b0d7c02a0c2fbb`,
+  manifest-file SHA
+  `f5deb804a85f3a11eeb43cbb7b95ecdffbb44263ea837815cb04c0073826e7cb`, OCI
+  index SHA-256
+  `a340b51b54162624c29caf40c474b95f4fcb674531be33866c9be5f63ad0792d`, and
+  image manifest digest
+  `sha256:b748f6e3d3af45d96d6f94ed637cddd0c36f657ed2470d2484eaaeedb5832180`.
+- Internal publication TaskRun: `anomalynet-v4-publish-retry02-20261203`.
+  ImageStream tag:
+  `anomalynet-v4-smoke:retry02-20261203` in the same dedicated namespace;
+  published digest matched
+  `sha256:b748f6e3d3af45d96d6f94ed637cddd0c36f657ed2470d2484eaaeedb5832180`.
+  No external registry was used.
+- Standalone smoke PipelineRun: `anomalynet-v4-qemu-smoke-retry02-20261203`;
+  TaskRun: `anomalynet-v4-qemu-smoke-retry02-20261203-qemu-smoke`. Direct
+  install, QEMU boot, `bootc status`, expected `/version` identity, `/healthz`,
+  normal inference, and anomaly inference all passed. The booted kernel was
+  `6.6.160-rt31-yocto-preempt-rt`. The helper removed its run-specific remote
+  directory; no host NVMe device was touched.
+- This does not complete R3: the required same-disk v3 → v4 → v3 sequence,
+  rollback boot, and per-boot evidence were not run. The staged manifest hash
+  still needs independent approval provenance. R1–R5 sign-off therefore
+  remains pending; see
+  `yocto-poc/docs/anomalynet-tekton-status-2026-12-03.md` for the detailed
+  remaining work and fresh-cluster handoff.
+- The long pole was the cold `linux-yocto` mirror fetch on the fresh cache PVC;
+  the pack grew to about 2.9 GiB before the kernel fetch and image tasks
+  completed. No additional retry was started.
