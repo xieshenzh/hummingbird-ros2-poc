@@ -1,6 +1,8 @@
 # AnomalyNet combined bootc release — execution and sign-off checklist
 
-**Status:** Partially executed locally; end-to-end execution and sign-off remain pending. The prior successful run is baseline evidence; it does not close this checklist.
+**Status (2026-12-03):** R1 and R3 passed separate Tekton smoke runs. The
+approved-release build and rollback of its exact output remain pending. See
+the [dated status](anomalynet-tekton-status-2026-12-03.md) for the full record.
 
 **Scope:** Make the existing combined, chunked AnomalyNet bootc image reproducible from training or an approved release through Tekton verification and deployment. Deployment here means the dedicated disposable EC2/QEMU verification guest. The runtime/weights image split and rollout to other targets are deferred.
 
@@ -10,6 +12,16 @@
 
 ## Execution progress (not sign-off)
 
+On 2026-12-03, `r1-archive-smoke-ooxacq-03` built and validated v4 OCI
+`sha256:e5c4b1ba38866605a5d659744ba1df83fc9b801cb214afbf3c15ec4d8ec6550b`.
+It used retained v4 inputs and a namespace-local workspace adaptation.
+`r3-archive-smoke-ooxacq-02` passed the same-QCOW2 v3 → v4 → original v3
+sequence with retained v4 OCI
+`sha256:50b54c877c94bd791f05836600f159c0da77b63b6589d2dd8407ffa428e5a6c4`.
+For release sign-off, obtain the independently approved manifest-file hash,
+build with a checked-in workspace configuration, and pass the exact approved
+OCI layout from the final gate into the three-boot run.
+
 As of 2026-12-02, local work has hardened `scripts/validate-oci-model.py`,
 added six regression tests, and updated the Tekton promotion definition to
 require pinned source/builder inputs, independently supplied model and
@@ -17,7 +29,7 @@ manifest hashes, per-run work directories, a final exported-layout gate,
 structured artifact identity, and mounted registry auth with TLS verification.
 The README and `yocto-poc/docs/journal.md` record the changes and test evidence.
 
-Local regression checks passed, including validation of the archived v3 OCI
+The 2026-12-02 local regression checks passed, including validation of the archived v3 OCI
 against hashes from its checked-in release. The archived v4 OCI also passed
 using its model SHA and a manifest SHA extracted from that same artifact; that
 is only a smoke test, not independent v4 manifest approval. The updated
@@ -86,9 +98,9 @@ Fill in the evidence links and sign only after execution. For each request, reco
 
 | Request | Result | Evidence (run ID, digest, log or report) | Reviewer initials / date |
 | --- | --- | --- | --- |
-| R1 — Reproducible build | Pending | | |
+| R1 — Reproducible build | Pending | [`r1-archive-smoke-ooxacq-03`](anomalynet-tekton-status-2026-12-03.md#r1--reproducible-yocto-build-partial-sign-off-pending) passed; approved-release run pending. | |
 | R2 — Exported artifact and negative test | Pending | | |
-| R3 — Deployment and rollback | Pending | | |
+| R3 — Deployment and rollback | Pending | [`r3-archive-smoke-ooxacq-02`](anomalynet-tekton-status-2026-12-03.md#r3--tekton-deployment-and-rollback-partial-sign-off-pending) passed with retained v4; approved artifact run pending. | |
 | R4 — Training handoff | Pending | | |
 | R5 — Resource scope, credentials, commits, and journal | Pending | | |
 

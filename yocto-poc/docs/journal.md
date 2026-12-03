@@ -1067,3 +1067,33 @@ checklist's same-disk v3 → v4 → v3 deployment/rollback or full release sign-
 - The long pole was the cold `linux-yocto` mirror fetch on the fresh cache PVC;
   the pack grew to about 2.9 GiB before the kernel fetch and image tasks
   completed. No additional retry was started.
+
+## 2026-12-03 — AnomalyNet R1 build and R3 rollback smokes
+
+The R1/R3 implementation was committed as
+`fc4ed0865906a8fc747c7fb372390e6938922a0e` and pushed to
+`origin/yocto-bootc-chunked-inference`. Twelve local regression tests passed.
+The full standalone EC2 build also passed all 3,566 BitBake tasks and exported
+a validated v4 hybrid OCI layout. The replacement OpenShift runs used the
+dedicated `anomalynet-tekton-20261203-ooxacq` namespace.
+
+- **R1:** `r1-archive-smoke-ooxacq-03` passed checkout, model staging, resolved
+  BitBake checks, all 3,566 BitBake tasks, and the final artifact gate. One
+  PVC-backed Pipeline workspace with task-level subpaths resolved the affinity
+  scheduling failure. The validated v4 OCI manifest was
+  `sha256:e5c4b1ba38866605a5d659744ba1df83fc9b801cb214afbf3c15ec4d8ec6550b`.
+  Publication and direct QEMU smoke were skipped. Local evidence is in
+  `artifacts/anomalynet-r1-tekton-ooxacq-03/`.
+- **R3:** `r3-archive-smoke-ooxacq-02` passed v3 → retained v4 → original v3 on
+  one QCOW2. Its v4 OCI manifest was
+  `sha256:50b54c877c94bd791f05836600f159c0da77b63b6589d2dd8407ffa428e5a6c4`.
+  All three boots passed deployment identity, both on-disk hashes, PREEMPT_RT,
+  health, version, and normal/anomaly inference. The switch returned `1` after
+  staging v4; rollback returned `0`. The EC2 resources and cluster SSH Secret
+  were cleaned up. Local evidence is in `artifacts/anomalynet-r3-tekton-ooxacq-02/`.
+
+The smoke runs used an archive-derived v4 manifest-file hash and different v4
+OCI digests. R1 and R3 sign-off requires an independently approved v4 manifest
+hash and a three-boot run against the exact output of the approved build.
+The image remains combined; the runtime/weights split is deferred. See the
+[detailed status](anomalynet-tekton-status-2026-12-03.md) for the remaining work.

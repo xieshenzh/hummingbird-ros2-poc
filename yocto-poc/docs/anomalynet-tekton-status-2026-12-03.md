@@ -3,18 +3,19 @@
 This is the handoff for continuing the checklist in fresh, empty OpenShift
 clusters. The copied source checklist is
 [`anomalynet-tekton-execution-checklist.md`](anomalynet-tekton-execution-checklist.md).
-This document records evidence from the 2026-12-03 v4 retry and identifies what
-still blocks R1–R5 sign-off. A successful smoke test is not checklist sign-off.
+This document records the 2026-12-03 build and rollback evidence and what
+still blocks R1–R5 sign-off.
 
 ## Current disposition
 
-**Overall: partially complete; R1–R5 sign-off remains pending.** Do not assume
-that any namespace, PVC, ImageStream, Task, Pipeline, Secret, ConfigMap, or
-runner image from the previous cluster exists in tomorrow's fresh clusters.
-Recreate only dedicated, uniquely named and labeled resources there. No
-credentials belong in this repository.
+**R1 and R3 passed as separate Tekton smoke runs; R1–R5 sign-off remains
+pending.** R1 built and validated a new v4 image. R3 rolled back from a
+different, retained v4 image. The expected v4 manifest-file hash came from the
+archive and still needs independent approval. The runtime/weights image split
+remains deferred; no split plan was recorded. Recreate dedicated, labeled
+resources for any fresh-cluster run.
 
-## Evidence completed on 2026-12-03
+## Earlier 2026-12-03 baseline: cloud smoke retry02
 
 - Phase 4 PipelineRun `anomalynet-v4-cloud-smoke-20261202-retry02` succeeded in
   namespace `anomalynet-phase4-retry-20261202-02`, using the fresh
@@ -74,26 +75,52 @@ including `qemux86-64`, `x86_64`, `anomalynet-v4`, `anomalynet-edge`, the
 run-scoped `TMPDIR` and deploy directories, and the shared download and sstate
 directories. The builder manifest digest was
 `sha256:77ee43590fb48aa75cbcd32be2e00724fda42f5ae52d950d2be1f7d6e19bb37a`.
-An SSH disconnect interrupted local log streaming; the EC2 build continued.
-The settings and overlay are retained locally in
-`artifacts/anomalynet-r1-standalone-20261203150302-e4ddbg/`.
+An SSH disconnect interrupted local log streaming; the EC2 build continued
+and exited 0. All 3,566 BitBake tasks succeeded, including Buildah OCI assembly,
+and `phase4-build.sh` exported and validated the hybrid OCI layout.
+The settings, overlay, validated hybrid OCI, and validation report are retained
+in `artifacts/anomalynet-r1-standalone-20261203150302-e4ddbg/`. The standalone
+build's v4 OCI manifest is
+`sha256:17f59f05355ba51e94c8fc1eb7aeb60b02b68cf4772bbab005630de63e945a07`.
 
-The successful retry provides fresh-PVC build evidence with a pinned source
-revision, a digest-pinned builder, and final validation. In a fresh cluster,
-retain the PipelineRun evidence for all R1 acceptance details: run-varying
-KAS/BitBake inputs and resolved settings, per-run checkout/build/output
-isolation, and a fresh exercise of the Buildah change. Do not infer these from
-the older baseline run.
+The successful Tekton smoke (`r1-archive-smoke-ooxacq-03`) used source commit
+`fc4ed0865906a8fc747c7fb372390e6938922a0e`, Poky commit
+`0096c7084e2bcfb9f136e827a7fe94920744ac6a`, and the full builder mirrored to
+the namespace-local OpenShift registry at
+`sha256:ac1f3df7bf7ffbae9e3ee6dce3835d28fd294d763680d839a0db615d65ce06ef`.
+The model inputs came from the retained v4 archive. The first run
+was rejected because Tekton resolves the optional QEMU Task at startup even
+when the smoke host is unset. After installing that Task, `-02` was blocked
+before checkout: the clone pod required an affinity assistant labeled for a
+different workspace than the one Tekton created. It was cancelled. `-03`
+used a namespace-local copy of the Pipeline with one PVC-backed workspace
+and task-level subpaths for source, model, output, and cache. No cluster-wide
+setting was changed.
+
+The retry completed at `2026-12-03T17:13:40Z`. Checkout, model staging,
+resolved BitBake assertions, all 3,566 BitBake tasks (including Buildah OCI
+assembly), and the final artifact gate passed. The gate verified both payload
+hashes for `anomalynet-v4` on `linux/amd64` and recorded:
+
+- OCI manifest: `sha256:e5c4b1ba38866605a5d659744ba1df83fc9b801cb214afbf3c15ec4d8ec6550b`
+- OCI index SHA-256: `5f761152d769ae255b648e845fb88a8bda5cbc1a740e29d4fa0a6f21bbb0c3b7`
+- Local evidence: `artifacts/anomalynet-r1-tekton-ooxacq-03/` (PipelineRun,
+  TaskRuns, logs, KAS overlay, resolved settings, and validation reports).
+
+The smoke left the OCI layout on its output PVC. Optional publication and
+QEMU were skipped. For R1 sign-off, run with independently approved release
+inputs and a checked-in workspace configuration that matches the target
+cluster's scheduling requirements; retain the approved hybrid OCI layout.
 
 ### R2 — Exported-artifact gate: partial, sign-off pending
 
-The final v4 artifact gate and six-test validator passed; the image digest was
-preserved and checked after the internal push. Still provide independent
+The earlier baseline preserved the v4 digest through its internal push. The
+new R1 smoke also passed the final v4 artifact gate. Still provide independent
 approval provenance for both expected payload hashes. Run the checklist's
 negative case (v4 sidecars with v3 OCI payload) through the full Tekton
 pipeline, retain evidence that the final gate rejects it, and show that its
-deployment task is skipped. Repeat and retain the final artifact identities in
-the fresh cluster.
+deployment task is skipped. Retain the approved layout and pass its exact
+manifest digest to R3.
 
 ### R3 — Tekton deployment and rollback: partial, sign-off pending
 
@@ -146,10 +173,28 @@ The local evidence copy is `artifacts/anomalynet-r3-standalone-20261203150744-i1
 its `results.json` SHA-256 is
 `265199a06248b91bfe24ec9bbb43e921d0233b29e68502aa52b1ac2f96de3974`.
 
-The replacement OpenShift API presents a certificate issued by `kube-apiserver-lb-signer`;
-the local client needs that cluster's trusted CA or a trusted kubeconfig
-before capability discovery and server-side dry-run can proceed. No resources
-were submitted to the replacement cluster.
+The user authorized trusting the replacement OpenShift API CA. Login used a
+separate kubeconfig pinned to that CA. Tekton v1 admission accepted the Phase 4
+and Phase 5 definitions, and the run uses the dedicated namespace
+`anomalynet-tekton-20261203-ooxacq` and source commit
+`fc4ed0865906a8fc747c7fb372390e6938922a0e`.
+
+The first Tekton smoke (`r3-archive-smoke-ooxacq`) was rejected by TaskRun
+validation because this cluster's Tekton configuration allows only one PVC
+per TaskRun. The retry (`r3-archive-smoke-ooxacq-02`) binds the source, artifacts,
+and evidence workspaces to distinct subdirectories of one owned PVC. It used
+retained v3 `sha256:47d5de07e3bf9d6ee0a6a9a1f4360d6e9845b9ce2692cc17fca763566e178637`
+and retained v4 `sha256:50b54c877c94bd791f05836600f159c0da77b63b6589d2dd8407ffa428e5a6c4`.
+The retry succeeded at 16:14:20 UTC. Tekton confirmed three boots on the same
+QCOW2, the exact v4 digest after the switch, and the original v3 deployment
+after rollback. The switch exited 1 with the known pruning error; rollback
+exited 0. The full evidence is in `artifacts/anomalynet-r3-tekton-ooxacq-02/`;
+its `results.json` SHA-256 is
+`8bf51f782b8eaef3f5f5350e355cc078476d5934980100c587aa47c21f88972a`.
+The EC2 run directory, registry, and QEMU processes were cleaned up. The
+staging and evidence-reader pods and the SSH Secret were deleted; the PVCs
+and Tekton records were retained. For R3 sign-off, repeat the lifecycle against
+the exact v4 digest from the approved R1 build after the R2 artifact gate.
 
 ### R4 — Training handoff: not started
 
@@ -161,29 +206,27 @@ feeding a candidate through the same build, artifact, and deployment gates.
 
 ### R5 — Resource scope, credentials, commits, and journal: partial
 
-The previous retry used dedicated labeled resources, a namespace-local SSH
-Secret, internal-only image publication, and exact run-scoped cleanup. The
-smoke-task/harness implementation and handoff documentation are now committed
-locally; they have not been pushed. For the fresh-cluster execution, repeat
-ownership/capability preflight, preserve the local-only publication boundary,
-and document exact resource cleanup. Keep secrets out of Git. Update the
-journal with fresh-cluster run IDs and immutable evidence, then complete the
-sign-off table only when each request is fully verified. R5 remains partial
-until that fresh-cluster closeout is complete.
+The smoke runs used dedicated resources and run-scoped cleanup as recorded
+above. The builder was mirrored only to the internal registry. The R1/R3
+implementation commit `fc4ed0865906a8fc747c7fb372390e6938922a0e` was pushed
+to `origin/yocto-bootc-chunked-inference` and fetched by the build. The
+[journal](journal.md#2026-12-03--anomalynet-r1-build-and-r3-rollback-smokes)
+records the run IDs and artifact identities. R5 closeout remains pending for
+the approved execution.
 
-## First steps in tomorrow's fresh clusters
+## Next approved execution
 
 1. Verify the new cluster context and required capabilities; use a dedicated
    namespace, fresh owned PVCs, and unique ownership labels. Do not reuse names
    or assume resources from the 2026-12-03 cluster persisted.
 2. After review and server-side dry-run, apply the Phase 4/Phase 5 Tasks and Pipelines. Recreate the
-   helper ConfigMap from the checked-in helper and create the SSH Secret from
-   local credential files; never copy credentials into Git.
-3. Run the pinned Phase 4 build and artifact validation, then retain its
-   settings, hashes, index checksum, and manifest digest.
+   helper ConfigMap if running the direct v4 smoke and create the SSH Secret
+   from local credential files.
+3. Obtain the independent approved v4 manifest-file SHA-256. Run the pinned
+   Phase 4 build and artifact validation with that input, then retain the
+   layout, settings, hashes, index checksum, and manifest digest.
 4. Run the negative artifact-gate test, then the same-disk v3 → v4 → v3
-   deployment and rollback. Keep the simpler direct v4 boot smoke as supporting
-   evidence, not a substitute for R3.
+   deployment and rollback using the exact approved v4 layout from step 3.
 5. Complete the training/approval handoff, update this status and the journal,
    and set each R1–R5 result to Pass, Fail, or explicitly approved Deferred only
    after its checklist evidence is retained.
