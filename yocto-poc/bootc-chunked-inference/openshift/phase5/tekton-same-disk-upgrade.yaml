@@ -1,0 +1,234 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: anomalynet-same-disk-v3-v4-v3
+  labels:
+    app.kubernetes.io/name: anomalynet-same-disk-v3-v4-v3
+    app.kubernetes.io/part-of: anomalynet-phase5
+    hummingbird.io/owner: opencode-phase5
+spec:
+  description: >-
+    Validate retained v3/v4 OCI layouts, install v3 to a run-owned disposable
+    QEMU disk, switch that same disk to the exact v4 manifest digest, verify it,
+    and boot v3 again through bootc rollback.
+  params:
+    - name: source-run-id
+      type: string
+      description: PipelineRun that archived the validated v3 OCI artifact.
+    - name: target-run-id
+      type: string
+      description: PipelineRun that archived the validated v4 OCI artifact and source checkout.
+    - name: output-subdir
+      type: string
+      default: runs
+    - name: image-basename
+      type: string
+      default: generic-inference-bootc-image
+    - name: deployment-host
+      type: string
+    - name: deployment-user
+      type: string
+      default: fedora
+    - name: source-release
+      type: string
+      default: anomalynet-v3
+    - name: target-release
+      type: string
+      default: anomalynet-v4
+    - name: source-model-sha256
+      type: string
+    - name: target-model-sha256
+      type: string
+    - name: source-manifest-sha256
+      type: string
+    - name: target-manifest-sha256
+      type: string
+    - name: source-oci-manifest-digest
+      type: string
+    - name: target-oci-manifest-digest
+      type: string
+    - name: expected-platform
+      type: string
+      default: linux/amd64
+    - name: model-format
+      type: string
+      default: json-anomalynet
+    - name: registry-image
+      type: string
+      description: Digest-pinned OCI registry image run on the dedicated QEMU host.
+    - name: runner-image
+      type: string
+      description: Digest-pinned image with Python 3, SSH/SCP, tar, and shell tools.
+  workspaces:
+    - name: source
+      description: Source workspace retained from the target artifact PipelineRun.
+      readOnly: true
+    - name: artifacts
+      description: Output workspace containing both archived OCI layouts and identities.
+      readOnly: true
+    - name: evidence
+      description: Dedicated location for validation results, lifecycle JSON, and logs.
+  results:
+    - name: lifecycle-summary
+      description: Compact JSON summary of the three boots and switch/rollback return codes.
+  volumes:
+    - name: vm-ssh
+      secret:
+        secretName: anomalynet-vm-ssh
+  steps:
+    - name: execute-lifecycle
+      image: $(params.runner-image)
+      args:
+        - $(params.runner-image)
+        - $(workspaces.source.path)
+        - $(params.source-run-id)
+        - $(params.target-run-id)
+        - $(workspaces.artifacts.path)
+        - $(workspaces.evidence.path)
+        - $(params.output-subdir)
+        - $(params.image-basename)
+        - $(context.taskRun.name)
+        - $(params.deployment-host)
+        - $(params.deployment-user)
+        - $(params.source-release)
+        - $(params.target-release)
+        - $(params.source-model-sha256)
+        - $(params.target-model-sha256)
+        - $(params.source-manifest-sha256)
+        - $(params.target-manifest-sha256)
+        - $(params.source-oci-manifest-digest)
+        - $(params.target-oci-manifest-digest)
+        - $(params.expected-platform)
+        - $(params.model-format)
+        - $(params.registry-image)
+        - $(results.lifecycle-summary.path)
+      volumeMounts:
+        - name: vm-ssh
+          mountPath: /var/run/anomalynet-vm-ssh
+          readOnly: true
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+        runner_image=$1
+        source_workspace=$2
+        shift 2
+        [[ "$runner_image" =~ @sha256:[0-9a-f]{64}$ ]] || {
+          echo "runner-image must be digest-pinned" >&2; exit 2;
+        }
+        for tool in python3 ssh scp tar bash; do
+          command -v "$tool" >/dev/null || { echo "missing runner tool: $tool" >&2; exit 2; }
+        done
+        target_run=$2
+        [[ "$target_run" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || { echo "invalid target-run-id" >&2; exit 2; }
+        repo="$source_workspace/runs/$target_run/repo/yocto-poc/bootc-chunked-inference"
+        exec bash "$repo/scripts/phase5-same-disk-task.sh" "$repo" "$@"
+---
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: anomalynet-same-disk-v3-v4-v3
+  labels:
+    app.kubernetes.io/name: anomalynet-same-disk-v3-v4-v3
+    app.kubernetes.io/part-of: anomalynet-phase5
+    hummingbird.io/owner: opencode-phase5
+spec:
+  description: Re-run deployment and rollback from archived OCI artifacts without rebuilding Yocto.
+  params:
+    - name: source-run-id
+      type: string
+    - name: target-run-id
+      type: string
+    - name: output-subdir
+      type: string
+      default: runs
+    - name: image-basename
+      type: string
+      default: generic-inference-bootc-image
+    - name: deployment-host
+      type: string
+    - name: deployment-user
+      type: string
+      default: fedora
+    - name: source-release
+      type: string
+      default: anomalynet-v3
+    - name: target-release
+      type: string
+      default: anomalynet-v4
+    - name: source-model-sha256
+      type: string
+    - name: target-model-sha256
+      type: string
+    - name: source-manifest-sha256
+      type: string
+    - name: target-manifest-sha256
+      type: string
+    - name: source-oci-manifest-digest
+      type: string
+    - name: target-oci-manifest-digest
+      type: string
+    - name: expected-platform
+      type: string
+      default: linux/amd64
+    - name: model-format
+      type: string
+      default: json-anomalynet
+    - name: registry-image
+      type: string
+    - name: runner-image
+      type: string
+  workspaces:
+    - name: source
+    - name: artifacts
+    - name: evidence
+  tasks:
+    - name: same-disk-lifecycle
+      taskRef:
+        name: anomalynet-same-disk-v3-v4-v3
+      params:
+        - name: source-run-id
+          value: $(params.source-run-id)
+        - name: target-run-id
+          value: $(params.target-run-id)
+        - name: output-subdir
+          value: $(params.output-subdir)
+        - name: image-basename
+          value: $(params.image-basename)
+        - name: deployment-host
+          value: $(params.deployment-host)
+        - name: deployment-user
+          value: $(params.deployment-user)
+        - name: source-release
+          value: $(params.source-release)
+        - name: target-release
+          value: $(params.target-release)
+        - name: source-model-sha256
+          value: $(params.source-model-sha256)
+        - name: target-model-sha256
+          value: $(params.target-model-sha256)
+        - name: source-manifest-sha256
+          value: $(params.source-manifest-sha256)
+        - name: target-manifest-sha256
+          value: $(params.target-manifest-sha256)
+        - name: source-oci-manifest-digest
+          value: $(params.source-oci-manifest-digest)
+        - name: target-oci-manifest-digest
+          value: $(params.target-oci-manifest-digest)
+        - name: expected-platform
+          value: $(params.expected-platform)
+        - name: model-format
+          value: $(params.model-format)
+        - name: registry-image
+          value: $(params.registry-image)
+        - name: runner-image
+          value: $(params.runner-image)
+      workspaces:
+        - name: source
+          workspace: source
+        - name: artifacts
+          workspace: artifacts
+        - name: evidence
+          workspace: evidence
+  results:
+    - name: lifecycle-summary
+      value: $(tasks.same-disk-lifecycle.results.lifecycle-summary)

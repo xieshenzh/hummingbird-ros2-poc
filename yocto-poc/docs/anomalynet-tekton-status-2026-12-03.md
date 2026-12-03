@@ -53,6 +53,31 @@ credentials belong in this repository.
 
 ### R1 — Reproducible Yocto build: partial, sign-off pending
 
+The revised Phase 4 Pipeline generates and archives a KAS overlay using the
+requested machine, target, basename, model release and format, and pinned Poky
+commit. It asserts the resolved architecture, model settings, and build,
+deploy, and cache paths before compiling. Its source and output directories
+are unique to the PipelineRun; only downloads and sstate are reused. The
+updated `phase4-tekton-pipelinerun.yaml` is a template with required inputs
+and separate workspace bindings, not an approved release record.
+
+Local unit tests, Tekton YAML and Bash checks, and KAS overlay resolution
+passed. On Fedora x86_64, KAS 5.2 checked out the requested Poky commit, but
+the stock KAS container was missing the image assembly `HOSTTOOLS` and could
+not finish `bitbake -e`. The full project builder was built on EC2, and its
+standalone run started with the retained v4 model inputs. The smoke uses a
+local snapshot of the working tree and resolved Poky to
+`0096c7084e2bcfb9f136e827a7fe94920744ac6a`; it is not a release PipelineRun.
+Its EC2 workspace is `/var/tmp/anomalynet-r1-settings-20261203150302-e4ddbg`.
+`resolved-bitbake-settings.json` matched all expected values before compilation,
+including `qemux86-64`, `x86_64`, `anomalynet-v4`, `anomalynet-edge`, the
+run-scoped `TMPDIR` and deploy directories, and the shared download and sstate
+directories. The builder manifest digest was
+`sha256:77ee43590fb48aa75cbcd32be2e00724fda42f5ae52d950d2be1f7d6e19bb37a`.
+An SSH disconnect interrupted local log streaming; the EC2 build continued.
+The settings and overlay are retained locally in
+`artifacts/anomalynet-r1-standalone-20261203150302-e4ddbg/`.
+
 The successful retry provides fresh-PVC build evidence with a pinned source
 revision, a digest-pinned builder, and final validation. In a fresh cluster,
 retain the PipelineRun evidence for all R1 acceptance details: run-varying
@@ -72,14 +97,59 @@ the fresh cluster.
 
 ### R3 — Tekton deployment and rollback: partial, sign-off pending
 
-The 2026-12-03 test proves one direct v4 install/boot and runtime smoke check;
-it is not the required same-disk v3 → exact validated v4 → v3 sequence. Still
-parameterize and run the checked-in harness through Tekton without manual SSH,
-transfers, or guest recovery. Capture the switch result, boot/deployment
-identity, both on-disk file hashes, health, version, PREEMPT_RT, and both
-inference results at every boot, including a successful v3 rollback boot.
-Retain structured evidence and confirm the run can be repeated from the
-retained artifact without a Yocto rebuild.
+The standalone `openshift/phase5/tekton-same-disk-upgrade.yaml` Pipeline consumes
+the exact archived hybrid layouts and the corresponding
+`artifact-validation.json` files. Bind `source` to the retained v4 checkout,
+`artifacts` to the output workspace with both run directories, and `evidence`
+to a dedicated writable workspace. Supply the two run IDs and both releases'
+approved hashes and OCI digests, digest-pinned runner and registry images, and
+the dedicated Fedora host. Allow enough PipelineRun time for the installer,
+artifact transfer, and three boots. The namespace-local `anomalynet-vm-ssh`
+Secret must contain `privateKey` and a trusted `knownHosts` entry for the host.
+
+In the Fedora installer VM, `bootc install to-filesystem` writes to a guest
+block device backed by a blank QCOW2 file. The same QCOW2 backs all three
+direct QEMU boots. After each lifecycle command, the harness checks bootc's
+queued OSTree deployment and shuts down cleanly so OSTree can finalize the
+boot entry. It then reads the active BLS entry, kernel, and initramfs from a
+read-only `guestmount` of the original QCOW2. It does not convert the OCI or QCOW2 to a raw
+disk image. The evidence workspace keeps `results.json`, command and serial
+logs, and repeated OCI validation under the TaskRun name. PREEMPT_RT, health,
+version, both payload hashes, and normal/anomaly inference are checked at
+every boot. The corrected standalone EC2 run passed the three-boot sequence.
+The standalone test uses the
+local retained v4 manifest `sha256:50b54c877c94bd791f05836600f159c0da77b63b6589d2dd8407ffa428e5a6c4`,
+which differs from the v4 manifest in the historical OpenShift retry above.
+Its manifest-file SHA was recovered from the retained layout for the test;
+it does not establish independent release approval.
+
+The first EC2 run (`anomalynet-qemu-smoke-20261203150210-t5wn3o`) verified
+the initial v3 boot and staged the exact retained v4 digest. `bootc switch`
+exited 1, and the pre-shutdown boot-asset export failed before a v4 boot.
+The run's QEMU processes and registry were gone after cleanup. The subsequent
+run below uses the post-shutdown inspection path.
+
+The replacement EC2 host is reachable over verified SSH and has the required
+QEMU, cloud-init seed, Skopeo, rootless Podman, `guestmount`, and `guestunmount`.
+On that host, the harness selected the BLS assets from a synthetic QCOW2;
+the QCOW2's SHA-256 was identical before and after inspection. The full
+standalone lifecycle run uses the two retained OCI layouts, with evidence under
+`/var/tmp/anomalynet-qemu-fixed-20261203150744-i1u421/work/evidence` on EC2.
+All three boots used `work/edge-device.qcow2`. The first and third boots had
+the same OSTree checksum and deploy serial, and all three had distinct boot IDs.
+Each passed both on-disk SHA-256 checks, PREEMPT_RT, health, version, and
+normal/anomaly inference. The switch returned 1 with the known pruning error
+after staging v4; the next boot verified that exact v4 digest. Rollback
+returned 0 and booted the original v3 deployment. The run-scoped registry and
+QEMU processes were cleaned up, and the evidence and disk were retained.
+The local evidence copy is `artifacts/anomalynet-r3-standalone-20261203150744-i1u421/`;
+its `results.json` SHA-256 is
+`265199a06248b91bfe24ec9bbb43e921d0233b29e68502aa52b1ac2f96de3974`.
+
+The replacement OpenShift API presents a certificate issued by `kube-apiserver-lb-signer`;
+the local client needs that cluster's trusted CA or a trusted kubeconfig
+before capability discovery and server-side dry-run can proceed. No resources
+were submitted to the replacement cluster.
 
 ### R4 — Training handoff: not started
 
@@ -106,7 +176,7 @@ until that fresh-cluster closeout is complete.
 1. Verify the new cluster context and required capabilities; use a dedicated
    namespace, fresh owned PVCs, and unique ownership labels. Do not reuse names
    or assume resources from the 2026-12-03 cluster persisted.
-2. Apply the checked-in Phase 4/Phase 5 Tasks and Pipelines. Recreate the
+2. After review and server-side dry-run, apply the Phase 4/Phase 5 Tasks and Pipelines. Recreate the
    helper ConfigMap from the checked-in helper and create the SSH Secret from
    local credential files; never copy credentials into Git.
 3. Run the pinned Phase 4 build and artifact validation, then retain its

@@ -18,6 +18,7 @@ IMAGE_CMD:oci = "chunked_bootc_oci_build"
 # flag itself doesn't grant network access we don't use; it just keeps
 # the task in the initial user namespace.
 do_image_oci[network] = "1"
+do_image_oci[vardeps] += "CHUNKED_BOOTC_BUILD_TOOLS_ID"
 
 CHUNKED_BOOTC_BUILDAH ?= "buildah"
 # Some OpenShift worker kernels disable unprivileged user namespaces.  Keep

@@ -16,7 +16,7 @@ IMAGE_INSTALL:append = " \
     e2fsprogs \
     dosfstools \
 "
-IMAGE_BASENAME = "generic-inference-bootc-image"
+IMAGE_BASENAME ?= "generic-inference-bootc-image"
 IMAGE_CLASSES += "chunked-bootc-oci chunked-bootc-chunkah"
 IMAGE_FSTYPES += "oci"
 CHUNKED_BOOTC_HYBRID ?= "1"

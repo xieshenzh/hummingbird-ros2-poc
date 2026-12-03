@@ -1,25 +1,48 @@
+# Template: replace the REQUIRED values and bind run-owned PVCs before use.
 apiVersion: tekton.dev/v1
 kind: PipelineRun
 metadata:
-  name: anomalynet-v3-yocto-bootc-promotion-30
+  generateName: anomalynet-v4-promotion-
   labels:
-    app.kubernetes.io/name: anomalynet-v3-yocto-bootc-promotion
+    app.kubernetes.io/name: anomalynet-yocto-bootc-promotion
     app.kubernetes.io/part-of: anomalynet-promotion
+    hummingbird.io/owner: opencode-phase4
 spec:
   pipelineRef:
-    name: anomalynet-v3-yocto-bootc-promotion
+    name: anomalynet-yocto-bootc-promotion
+  params:
+    - name: git-revision
+      value: REQUIRED_REVIEWED_GIT_COMMIT
+    - name: poky-commit
+      value: REQUIRED_POKY_COMMIT
+    - name: model-release
+      value: anomalynet-v4
+    - name: model-sha256
+      value: REQUIRED_APPROVED_MODEL_SHA256
+    - name: model-manifest-sha256
+      value: REQUIRED_APPROVED_MANIFEST_SHA256
+    - name: model-path
+      value: .
+    - name: kas-config
+      value: kas/bootc-chunked-inference-qemux86-64-anomalynet-v3.yaml
+    - name: machine
+      value: qemux86-64
+    - name: yocto-builder-image
+      value: REQUIRED_DIGEST_PINNED_BUILDER
+  timeouts:
+    pipeline: 8h
   taskRunTemplate:
     serviceAccountName: pipeline
   workspaces:
     - name: source
       persistentVolumeClaim:
-        claimName: phase4-yocto-workspace
+        claimName: phase4-owned-source
     - name: output
       persistentVolumeClaim:
-        claimName: phase4-yocto-workspace
+        claimName: phase4-owned-output
     - name: model
       persistentVolumeClaim:
-        claimName: phase4-yocto-workspace
+        claimName: phase4-owned-approved-model
     - name: cache
       persistentVolumeClaim:
-        claimName: phase4-yocto-workspace
+        claimName: phase4-owned-cache

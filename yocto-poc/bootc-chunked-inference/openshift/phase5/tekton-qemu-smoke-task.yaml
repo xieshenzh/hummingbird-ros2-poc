@@ -26,8 +26,15 @@ spec:
       type: string
     - name: manifest-sha256
       type: string
+    - name: image-basename
+      type: string
+      default: generic-inference-bootc-image
+    - name: output-subdir
+      type: string
+      default: runs
   workspaces:
     - name: source
+    - name: output
   results:
     - name: smoke-summary
       description: Runtime identity and smoke-check outcomes copied from the EC2 QEMU run.
@@ -76,14 +83,13 @@ spec:
         [[ "$model_sha" =~ ^[0-9a-f]{64}$ && "$manifest_sha" =~ ^[0-9a-f]{64}$ ]] || {
           echo "invalid expected model/manifest hash" >&2; exit 2;
         }
-        root="$(workspaces.source.path)"
-        run_dir="$root/runs/$artifact_run_id"
-        output="$run_dir/output"
-        oci="$output/generic-inference-bootc-image-hybrid.oci"
-        evidence="$output/qemu-smoke/$execution_run_id"
+        root="$(workspaces.output.path)"
+        run_dir="$root/$(params.output-subdir)/$artifact_run_id"
+        oci="$run_dir/$(params.image-basename)-hybrid.oci"
+        evidence="$run_dir/qemu-smoke/$execution_run_id"
         test -f "$oci/index.json"
-        test -f "$output/artifact-validation.json"
-        python3 - "$output/artifact-validation.json" "$release" "$model_sha" "$manifest_sha" <<'PY'
+        test -f "$run_dir/artifact-validation.json"
+        python3 - "$run_dir/artifact-validation.json" "$release" "$model_sha" "$manifest_sha" <<'PY'
         import json, pathlib, sys
         data = json.loads(pathlib.Path(sys.argv[1]).read_text())
         release, model_sha, manifest_sha = sys.argv[2:]
@@ -156,8 +162,15 @@ spec:
       type: string
     - name: manifest-sha256
       type: string
+    - name: image-basename
+      type: string
+      default: generic-inference-bootc-image
+    - name: output-subdir
+      type: string
+      default: runs
   workspaces:
     - name: source
+    - name: output
   tasks:
     - name: qemu-smoke
       taskRef:
@@ -177,9 +190,15 @@ spec:
           value: $(params.model-sha256)
         - name: manifest-sha256
           value: $(params.manifest-sha256)
+        - name: image-basename
+          value: $(params.image-basename)
+        - name: output-subdir
+          value: $(params.output-subdir)
       workspaces:
         - name: source
           workspace: source
+        - name: output
+          workspace: output
   results:
     - name: smoke-summary
       value: $(tasks.qemu-smoke.results.smoke-summary)

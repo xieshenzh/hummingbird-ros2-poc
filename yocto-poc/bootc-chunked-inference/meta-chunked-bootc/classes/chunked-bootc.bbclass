@@ -30,7 +30,8 @@ ROOTFS_POSTPROCESS_COMMAND += "chunked_bootc_layout; chunked_bootc_usr_layout; c
 # These values change the generated rootfs and must invalidate do_rootfs. This
 # is important for version-only upgrade images: serving the previous rootfs
 # from sstate would make the upgrade test vacuous.
-do_rootfs[vardeps] += "CHUNKED_BOOTC_VERSION CHUNKED_BOOTC_VERSION_FILE CHUNKED_BOOTC_VERSION_ID CHUNKED_BOOTC_TITLE CHUNKED_BOOTC_KARGS CHUNKED_BOOTC_CONTAINER_CFG CHUNKED_BOOTC_INSECURE_REGISTRIES CHUNKED_BOOTC_SKOPEO_STATIC"
+do_rootfs[vardeps] += "CHUNKED_BOOTC_VERSION CHUNKED_BOOTC_VERSION_FILE CHUNKED_BOOTC_VERSION_ID CHUNKED_BOOTC_TITLE CHUNKED_BOOTC_KARGS CHUNKED_BOOTC_CONTAINER_CFG CHUNKED_BOOTC_INSECURE_REGISTRIES CHUNKED_BOOTC_SKOPEO_STATIC CHUNKED_BOOTC_BUILD_TOOLS_ID"
+do_rootfs[file-checksums] += "${@('%s:True' % d.getVar('CHUNKED_BOOTC_SKOPEO_STATIC') if d.getVar('CHUNKED_BOOTC_SKOPEO_STATIC') else '')}"
 
 CHUNKED_BOOTC_TITLE ?= "Generic bootc"
 CHUNKED_BOOTC_KARGS ?= "root=/dev/vda rw"
@@ -47,6 +48,7 @@ CHUNKED_BOOTC_CONTAINER_CFG ?= "1"
 CHUNKED_BOOTC_INSECURE_REGISTRIES ?= "localhost:5000 10.0.2.2:5000"
 # optional static skopeo copied into the image for bootc's pull path
 CHUNKED_BOOTC_SKOPEO_STATIC ?= ""
+CHUNKED_BOOTC_BUILD_TOOLS_ID ?= "unspecified"
 
 # NOTE: changing CHUNKED_BOOTC_VERSION does not reliably invalidate do_rootfs
 # (sstate stamp quirk) — iterate with `bitbake -C rootfs <image>`.
