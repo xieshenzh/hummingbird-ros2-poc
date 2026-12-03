@@ -1,6 +1,6 @@
 # Split the AnomalyNet bootc runtime and model images
 
-**2026-12-03 · implementation in review; end-to-end verification pending**
+**2026-12-03 · standalone and Tekton smoke passed; release sign-off pending**
 
 Build the x86_64 PREEMPT_RT runtime once with Yocto. Package v3 and v4 model releases separately as data-only OCI images outside BitBake. Install the runtime on one QCOW2 and serve v3 → v4 → v3 without changing the OS deployment, rebooting the guest, or contacting a registry for rollback. Keep the existing combined image and its release checklist as a separate supported path.
 
@@ -88,3 +88,15 @@ Run `07` passed the separate OS compatibility and rollback scenario. On one QCOW
 Use `openshift/tekton-anomalynet-split.yaml` and `openshift/tekton-anomalynet-split-runs.yaml` after review and push. The runtime `TaskRun` and the model-only `PipelineRun` use one owned PVC each. On the model-test PVC, stage `split/runtime-runs/<runtime-taskrun>/anomalynet-runtime-image-hybrid.oci/` and `split/inputs/<input-id>/` containing `v3.json`, `v4.json`, and separate `v3/` and `v4/` payload directories. The model-only tasks share the PVC's `split` subpath and write model layouts to `model-runs/<pipelinerun>/` and verification evidence to `evidence/<verification-taskrun>/`, relative to that subpath. A standalone `package-model` or `verify-lifecycle` TaskRun may supply `model-run-id` explicitly. The verification task requires the namespace-local `anomalynet-model-vm-ssh` Secret with `privateKey` and `knownHosts` keys.
 
 The archive-derived v4 manifest-file hash remains smoke-only. The split implementation review, Tekton execution, and independently approved release sign-off are separate gates.
+
+### Parallel Tekton smoke
+
+Namespace `anomalynet-split-20261203-h5kkxj` uses commit `19a4841b7a6e0786f1a2e6c6e1686b58a0640aa5`. The `split-runtime-build` TaskRun builds on its own PVC. Independent TaskRuns `split-package-v3-py315` and `split-package-v4-py315` passed while the runtime build was running, reproducing both standalone model OCI digests and both file hashes per model. The OCI layouts, logs, and validation are under `artifacts/anomalynet-split-tekton-h5kkxj/`.
+
+The first packaging attempts exposed an outdated fixture record and then a compression default mismatch: Python 3.11 uses gzip level 9; the smoke artifacts were built with level 6, the Python 3.15 default. The successful packaging runs used the schema-v1 fixture records and a digest-pinned Python 3.15 image. Model packaging kept the expected OCI digests fixed. The model-only lifecycle PipelineRun used smoke pairings that bound those verified model digests to the new runtime digest.
+
+The runtime TaskRun completed all 3,563 BitBake tasks and passed the model-free `linux/amd64` OCI gate. Its manifest digest is `sha256:6e4801666bc9d6917e753d1d9b0eec80a1d86ccffe81baee0be8e71d869c3964`. The runtime gate report, resolved settings, and build log are archived alongside the model evidence.
+
+The model-only PipelineRun `split-model-lifecycle` passed both packaging tasks and `split-model-lifecycle-verify`. One QCOW2 served v3 → v4 → the original v3 with the registry removed before rollback. Boot ID `2ed40300-d51c-4f03-b74e-4f5d56294e65`, the runtime OCI digest above, and OSTree deployment `bf2caeececfe39e7d544a25cf82155e23e21c6f13b7e5a225ab796737a2ceb22.0` stayed fixed. The guest reported PREEMPT_RT at every stage. Both invalid candidates were rejected, and all observations matched the expected on-disk file hashes, release, readiness, health, and normal/anomaly classifications. Exact pairings, pipeline records, task logs, serial output, and observations are archived under `artifacts/anomalynet-split-tekton-h5kkxj/lifecycle/`. The EC2 harness removed its run directory after collecting evidence. Interruption recovery and OS rollback were verified separately in the standalone runs above.
+
+The two reference inputs kept their expected classifications after the v4 upgrade, while both sets of logits changed. Offline rollback restored the exact original v3 outputs for both inputs. After archiving the results, the run-owned SSH Secret and staging pods were removed; the Tekton records and PVCs were retained.
