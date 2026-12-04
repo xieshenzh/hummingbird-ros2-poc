@@ -31,6 +31,8 @@ class Phase4BuildInputTests(unittest.TestCase):
         self.assertIn('machine: "qemux86-64"', overlay)
         self.assertIn('target: "generic-inference-bootc-image"', overlay)
         self.assertIn('BOOTC_MODEL_RELEASE = "anomalynet-v4"', overlay)
+        self.assertIn('    IMAGE_BASENAME:pn-generic-inference-bootc-image = "anomalynet-edge"', overlay)
+        self.assertNotIn('    IMAGE_BASENAME =', overlay)
         self.assertIn('    commit: "' + 'b' * 40 + '"', overlay)
         self.assertIn('DL_DIR = "/workspace/cache/downloads"', overlay)
         self.assertIn('SSTATE_DIR = "/workspace/cache/sstate-cache"', overlay)

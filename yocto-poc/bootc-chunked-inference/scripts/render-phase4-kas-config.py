@@ -40,7 +40,8 @@ def render(args):
         "    BOOTC_MODEL_FORMAT = " + q(args.model_format),
         '    CHUNKED_BOOTC_VERSION = "${BOOTC_MODEL_RELEASE}"',
         "    CHUNKED_BOOTC_BUILD_TOOLS_ID = " + q(args.build_tools_id),
-        "    IMAGE_BASENAME = " + q(args.image_basename),
+        # Keep the initramfs recipe's deploy basename discoverable by INITRAMFS_IMAGE.
+        f"    IMAGE_BASENAME:pn-{args.image_target} = " + q(args.image_basename),
         "    DL_DIR = " + q(str(args.cache_dir / "downloads")),
         "    SSTATE_DIR = " + q(str(args.cache_dir / "sstate-cache")),
         "    DEPLOY_DIR = " + q(str(args.deploy_dir)),

@@ -8,12 +8,12 @@ still blocks R1–R5 sign-off.
 
 ## Current disposition
 
-**R1 and R3 passed as separate Tekton smoke runs; R1–R5 sign-off remains
-pending.** R1 built and validated a new v4 image. R3 rolled back from a
-different, retained v4 image. The expected v4 manifest-file hash came from the
-archive and still needs independent approval. The runtime/weights image split
-remains deferred; no split plan was recorded. Recreate dedicated, labeled
-resources for any fresh-cluster run.
+**Combined-image PoC passed; formal R1–R5 sign-off remains pending.** The
+negative gate blocked deployment, and the corrected v4 build's exact validated
+OCI digest booted and rolled back on one QCOW2. The v4 manifest-file hash came
+from the archive and still needs independent approval for a release. The
+[split-image PoC](anomalynet-runtime-model-split.md#parallel-tekton-smoke) passed
+separately. Recreate dedicated, labeled resources for any fresh-cluster run.
 
 ## Earlier 2026-12-03 baseline: cloud smoke retry02
 
@@ -213,6 +213,33 @@ to `origin/yocto-bootc-chunked-inference` and fetched by the build. The
 [journal](journal.md#2026-12-03--anomalynet-r1-build-and-r3-rollback-smokes)
 records the run IDs and artifact identities. R5 closeout remains pending for
 the approved execution.
+
+## Combined-image PoC closeout: `combined-poc-bc2c81`
+
+- `combined-poc-bc2c81-negative` reached the real final gate with v4 sidecars and
+  a v3 OCI payload. The gate rejected the embedded model SHA-256 and Tekton
+  skipped `qemu-smoke` even though its condition was enabled.
+- `combined-poc-bc2c81-positive` validated `sha256:e5c4b1ba38866605a5d659744ba1df83fc9b801cb214afbf3c15ec4d8ec6550b`.
+  The first lifecycle staged that exact digest, but its deployment had no
+  initramfs. The global basename override had renamed the separate initramfs
+  recipe's output, so rootfs assembly did not find it. The failure and boot-asset
+  inspection are archived under `artifacts/combined-poc-bc2c81/lifecycle/`.
+- `combined-poc-bc2c81-bootfix-positive` built from `fc4ed0865906a8fc747c7fb372390e6938922a0e`
+  plus local patch SHA-256 `06a05b7187046a16e08f549e2b1aba68347cd5c09f6f20488dbc2ae0482e5dc8`.
+  It passed all 3,566 BitBake tasks and final validation. The v4 OCI manifest
+  was `sha256:b8de54de79db0e53460ae948eaf35f239a723c23b6d6fb37b0941ecde626f406`
+  and the index SHA-256 was `f134e9e0a0f5498a94b1049d2208adb49908a3b790e7a15b6f5300daffd6f2cf`.
+  Both the PREEMPT_RT kernel and initramfs were confirmed in the retained layout.
+- `combined-poc-bc2c81-bootfix-lifecycle` booted v3, booted that exact v4
+  digest, then booted the original v3 deployment on the same QCOW2. Its
+  checksum and serial were `02d0831724db634f2484d985141f1d67f65b64660a0bdd998281a966a52feecb.0`
+  before and after rollback. Every boot verified PREEMPT_RT, health, release,
+  both on-disk hashes, and both classification paths. v4 changed both sets of
+  logits; rollback restored the exact v3 outputs. The switch returned 1 after
+  staging v4 (`Pruning: Listing images: No such file or directory`); rollback
+  returned 0. The full trace and cleanup log are in
+  `artifacts/combined-poc-bc2c81-bootfix/lifecycle/`; PVCs and Tekton records
+  were retained. R4 was deferred for the fixture-based PoC.
 
 ## Next approved execution
 
